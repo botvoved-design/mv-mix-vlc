@@ -14,9 +14,11 @@ FFMPEG = r"D:\ffmpeg-dl\ffmpeg-9.1-essentials_build\bin\ffmpeg.exe"
 _cands = glob.glob(os.path.join(P, "MV-Mix-*", "vlc-3.0.24-win64.exe")) + [os.path.join(P, "vlc-3.0.24-win64.exe")]
 VLC_SETUP = next((p for p in _cands if os.path.exists(p)), _cands[-1])
 os.makedirs(REL, exist_ok=True)
+os.makedirs(os.path.join(REL, "licenses"), exist_ok=True)
 plan = [(os.path.join(P, n), n) for n in ("mvmix.lua", "mvmix_ui.lua", "mvmix_tag.ps1", "mvmix_setup.ps1",
                                           "install.ps1", "uninstall.ps1", "install.bat", "uninstall.bat",
-                                          "README.md", "CHANGELOG.md")]
+                                          "README.md", "CHANGELOG.md", "LICENSE", "THIRD-PARTY-NOTICES.md",
+                                          os.path.join("licenses", "GPL-2.0.txt"), os.path.join("licenses", "GPL-3.0.txt"))]
 plan += [(FFMPEG, "ffmpeg.exe"), (VLC_SETUP, "vlc-3.0.24-win64.exe")]
 for src, name in plan:
     if not os.path.exists(src):
