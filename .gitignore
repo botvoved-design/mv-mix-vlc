@@ -1,0 +1,25 @@
+# Готовые комплекты (папки релиза) в репозиторий не входят: их собирает
+# tools/build_release.py, а на GitHub они лежат вложениями в Releases
+# (ffmpeg.exe больше лимита файла в 100 МиБ)
+MV-Mix-*/
+dist/
+ffmpeg.exe
+vlc-*.exe
+
+# Личные данные: таблица громкости папки пользователя и результаты замеров
+*.xlsx
+tools/loudness_results/
+
+# Сторонние библиотеки и временное
+tools/pylib/
+tools/_tmp/
+__pycache__/
+
+# В test/ — только исходники тестов; логи, снимки, копии настроек и
+# временные профили остаются на машине. local_paths.txt — реальные пути
+# и имена клипов этой машины (пример — local_paths.example.txt)
+test/*
+!test/*.py
+!test/*.lua
+!test/local_paths.example.txt
+test/local_paths.txt
