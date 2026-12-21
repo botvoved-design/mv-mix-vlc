@@ -18,6 +18,9 @@ param(
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}   # читаемый вывод в -Silent
 $Version = '1.0.2'
+# Так ярлык (и кнопка «Запустить VLC») включает движок — независимо от
+# настроек VLC: установщик в vlcrc ничего не пишет, обычный VLC не трогает
+$LaunchArgs = '--extraintf "luaintf{intf=mvmix}"'
 $Here    = Split-Path -Parent $MyInvocation.MyCommand.Path
 if ($AppData) { $env:APPDATA = $AppData }          # проверки: всё кладём в указанный каталог
 $script:LastError = ''
@@ -72,7 +75,7 @@ function New-Shortcut([string]$exe, [string]$dir) {
     $sh = New-Object -ComObject WScript.Shell
     $s = $sh.CreateShortcut((Join-Path $dir 'MV Mix.lnk'))
     $s.TargetPath = $exe
-    $s.Arguments = '--extraintf "luaintf{intf=mvmix}"'
+    $s.Arguments = $LaunchArgs
     $s.WorkingDirectory = Split-Path -Parent $exe
     $s.IconLocation = $exe + ',0'
     $s.Description = 'VLC с автоплейлистом MV Mix'
@@ -95,7 +98,7 @@ function Invoke-Install([bool]$shortcut) {
         }
         if (-not $ver) { Report 'ВНИМАНИЕ: не удалось прочитать версию VLC — MV Mix рассчитан на 3.0.24 или новее (в рамках 3.x)' }
     } else {
-        Report 'VLC не найден: установите VLC 3.x (vlc-3.0.24-win64.exe в этой папке). MV Mix будет установлен в профиль и заработает после установки VLC.'
+        Report 'VLC не найден: установите VLC 3.x (vlc-3.0.24-win64.exe в этой папке), затем запустите установку ещё раз — появится ярлык «MV Mix».'
     }
     if (Test-VlcRunning) {
         $script:LastError = 'VLC запущен. Закройте его и нажмите «Установить» ещё раз (VLC перезаписывает свои настройки при выходе).'
@@ -132,26 +135,37 @@ function Invoke-Install([bool]$shortcut) {
     } else {
         Report ('ВНИМАНИЕ: ffmpeg.exe не найден рядом с установщиком — выравнивание громкости будет недоступно до копирования его в ' + $tools)
     }
-    Set-Progress 82 'Настраиваю автозапуск в VLC...'
+    Set-Progress 82 'Проверяю настройки VLC...'
     $r = Invoke-Setup 'Install'
     foreach ($line in ($r[1] -split "`r?`n")) { if ($line.Trim()) { Report ($line.Trim()) } }
     if ($r[0] -ne 0) {
-        $script:LastError = 'Не удалось обновить настройки VLC: ' + ($r[1] + ' ' + $r[2]).Trim()
+        $script:LastError = 'Не удалось проверить настройки VLC: ' + ($r[1] + ' ' + $r[2]).Trim()
         return 1
     }
-    if ($shortcut -and $exe) {
+    if ($exe -and $shortcut) {
         Set-Progress 90 'Создаю ярлык «MV Mix»...'
         $desk = $Desktop
         if (-not $desk) { $desk = [Environment]::GetFolderPath('Desktop') }
         New-Shortcut $exe $desk
-        Report ('Ярлык: ' + (Join-Path $desk 'MV Mix.lnk') + '  (запускает VLC с MV Mix независимо от настроек VLC)')
+        Report ('Ярлык: ' + (Join-Path $desk 'MV Mix.lnk') + '  (запускает VLC с автоплейлистом)')
+    } elseif (-not $exe) {
+        Report 'ВНИМАНИЕ: ярлык «MV Mix» не создан — VLC не найден. Установите VLC и запустите install.bat ещё раз.'
+    } else {
+        Report 'ВНИМАНИЕ: ярлык «MV Mix» не создан (галочка снята) — включить автоплейлист можно только с ним: запустите install.bat ещё раз.'
     }
     Set-Progress 96 'Проверяю...'
     foreach ($f in (Join-Path $intf 'mvmix.lua'), (Join-Path $ext 'mvmix_ui.lua'), (Join-Path $tools 'mvmix_tag.ps1')) {
         if (-not (Test-Path -LiteralPath $f)) { $script:LastError = 'Файл не на месте: ' + $f; return 1 }
     }
     Set-Progress 100 'Установка завершена'
-    Report 'Готово. При первом запуске VLC спросит папку с клипами.'
+    Report 'Готово. Автоплейлист запускается ярлыком «MV Mix»; обычный VLC плагин не трогает.'
+    if ($exe) {
+        if (Test-Path -LiteralPath (Join-Path $vlcDir 'mvmix.cfg')) {
+            Report 'Папка с клипами — из прежних настроек; проверить или сменить: Вид — MV Mix.'
+        } else {
+            Report 'При первом запуске ярлыка MV Mix спросит папку с клипами.'
+        }
+    }
     Report 'Настройки — в VLC: Вид — MV Mix. Удаление — uninstall.bat.'
     $script:VlcExeFound = $exe
     return 0
@@ -247,7 +261,7 @@ $btnInstall.Add_Click({
     }
     $script:Done = $true
 })
-$btnLaunch.Add_Click({ if ($script:VlcExeFound) { Start-Process -FilePath $script:VlcExeFound } })
+$btnLaunch.Add_Click({ if ($script:VlcExeFound) { Start-Process -FilePath $script:VlcExeFound -ArgumentList $LaunchArgs } })
 $btnClose.Add_Click({ $form.Close() })
 
 if ($SelfTest) {

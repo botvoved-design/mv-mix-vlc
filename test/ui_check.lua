@@ -32,8 +32,8 @@ local function near(a, b) return type(a) == "number" and math.abs(a - b) < 1e-9 
 w("== Конфиг ==")
 local d = UI.parse_cfg("")
 check("умолчание target_lufs = -16", near(d.target_lufs, -16), d.target_lufs)
-check("умолчание takeover = auto", d.takeover == "auto", d.takeover)
-check("устаревших ключей (фейды, rg_default) больше нет", d.smooth == nil and d.fade_in == nil and d.rg_default == nil)
+check("устаревших ключей (фейды, rg_default, takeover) больше нет",
+    d.smooth == nil and d.fade_in == nil and d.rg_default == nil and d.takeover == nil)
 local p = UI.parse_cfg(table.concat({
     "folder_sync=yes", "restart_on_stop=no", "hide_track_title=no", "fixed_video_window=no",
     "target_lufs=-18",
@@ -48,14 +48,23 @@ check("BOM пропускается", UI.parse_cfg("\239\187\191folder=X").folde
 w("== Сборка конфига: все ключи сохраняются ==")
 local text = UI.build_cfg({ folder = [[D:\Музыка\Клипы]], window = 15, poll = 5, recursive = false,
     folder_sync = true, hide_track_title = false, fixed_video_window = true, restart_on_stop = true,
-    takeover = "auto", target_lufs = -18 })
+    target_lufs = -18 })
 local missing = 0
 for _, k in ipairs({ "folder", "window", "poll", "recursive", "folder_sync", "hide_track_title",
-                     "fixed_video_window", "restart_on_stop", "takeover", "target_lufs" }) do
+                     "fixed_video_window", "restart_on_stop", "target_lufs" }) do
     if not text:find("\n" .. k .. "=", 1, true) then missing = missing + 1 end
 end
-check("все 10 ключей присутствуют", missing == 0, missing)
+check("все 9 ключей присутствуют", missing == 0, missing)
 check("target_lufs=-18 записывается", text:find("\ntarget_lufs=-18", 1, true) ~= nil)
+check("пояснение о запуске ярлыком и чужом файле сохраняется",
+    text:find("запускается ярлыком «MV Mix»; обычный VLC плагин", 1, true) ~= nil
+    and text:find("после него не включается", 1, true) ~= nil)
+local tr = UI.build_cfg({ folder = [[D:\Clips]], takeover = "always" })
+check("ключ takeover прежних версий при сохранении убирается", not tr:find("takeover", 1, true))
+local tx = UI.build_cfg({ folder = [[D:\Clips]], my_own_key = "42" })
+check("ключ, добавленный от руки, не теряется", tx:find("\nmy_own_key=42", 1, true) ~= nil)
+check("логические ключи записываются как yes/no",
+    tx:find("\nrecursive=no\r\n", 1, true) ~= nil and tx:find("\nfixed_video_window=yes\r\n", 1, true) ~= nil)
 local rt = UI.parse_cfg(text)
 check("roundtrip: новая цель", near(rt.target_lufs, -18))
 check("roundtrip: кириллический путь", rt.folder == [[D:\Музыка\Клипы]], rt.folder)
@@ -107,41 +116,50 @@ check("всё на месте — nil", UI.tagging_tools_problem(base) == nil)
 os.remove(base .. "\\mvmix\\ffmpeg.exe"); os.remove(base .. "\\mvmix\\mvmix_tag.ps1")
 pcall(vlc.io.unlink, base .. "\\mvmix"); pcall(vlc.io.unlink, base)
 
-w("== Диагностика (автозапуск, выравнивание, версии) ==")
+w("== Диагностика (остаток автозапуска, версии, инструменты) ==")
 local H = [[D:\Coding\PlayListVLS\test\uitmp_health]]
 pcall(vlc.io.mkdir, H, "0755"); pcall(vlc.io.mkdir, H .. "\\lua", "0755"); pcall(vlc.io.mkdir, H .. "\\lua\\intf", "0755")
 pcall(vlc.io.mkdir, H .. "\\mvmix", "0755")
--- как пишет установщик
-UI.write_text(H .. "\\vlcrc", table.concat({ "#audio-replay-gain-mode=none", "", "# --- MV Mix begin ---",
-    "extraintf=luaintf", "lua-intf=mvmix", "audio-replay-gain-mode=album", "# --- MV Mix end ---", "" }, "\n"))
-local s1 = UI.vlcrc_settings(H, { "extraintf", "lua-intf", "audio-replay-gain-mode" })
-check("vlcrc_settings: активные строки, закомментированные игнорируются",
-    s1.extraintf == "luaintf" and s1["lua-intf"] == "mvmix" and s1["audio-replay-gain-mode"] == "album")
--- как переписывает сам VLC (ключи встроенными строками, с нашими дополнениями)
-UI.write_text(H .. "\\vlcrc", "#audio-replay-gain-mode=none\nextraintf=rc:luaintf{intf=mvmix}\nlua-intf=other\naudio-replay-gain-mode=track\n")
+-- vlcrc, который установщик не трогает: только закомментированные умолчания VLC
+UI.write_text(H .. "\\vlcrc", "#extraintf=\n#lua-intf=\n#audio-replay-gain-mode=none\n")
+local s1 = UI.vlcrc_settings(H, { "extraintf", "lua-intf" })
+check("vlcrc_settings: закомментированные строки не считаются активными", s1.extraintf == nil and s1["lua-intf"] == nil)
+-- как переписывает сам VLC (ключи встроенными строками)
+UI.write_text(H .. "\\vlcrc", "extraintf=rc:luaintf{intf=mvmix}\nlua-intf=other\n")
 local s2 = UI.vlcrc_settings(H, { "extraintf", "lua-intf" })
 check("vlcrc_settings: параметры в фигурных скобках читаются", s2.extraintf == "rc:luaintf{intf=mvmix}" and s2["lua-intf"] == "other")
---profile без движка и инструментов: замечания только о них
-UI.write_text(H .. "\\vlcrc", "extraintf=luaintf\nlua-intf=mvmix\naudio-replay-gain-mode=album\n")
-local hp1 = UI.health_problems(H)
-local htext1 = table.concat(hp1, "|")
-check("автозапуск в порядке, режим album — про них замечаний нет",
-    not htext1:find("автозапуск", 1, true) and not htext1:find("выравнивание", 1, true), htext1)
-check("нет движка — замечание", htext1:find("движок MV Mix не найден", 1, true) ~= nil, htext1)
-check("нет инструментов — замечание", htext1:find("разметка громкости недоступна", 1, true) ~= nil, htext1)
+check("autostart_left: узнаёт обе записи прежних версий установщика",
+    UI.autostart_left("rc:luaintf{intf=mvmix}", "other") and UI.autostart_left("luaintf", "mvmix")
+    and UI.autostart_left("luaintf{intf=mvmix}", nil))
+check("autostart_left: настройки пользователя нашими не считаются",
+    not UI.autostart_left("rc", "other") and not UI.autostart_left("luaintf", "other")
+    and not UI.autostart_left(nil, "mvmix") and not UI.autostart_left("luaintf", nil))
+-- vlcrc без нашего автозапуска: замечаний ни про автозапуск, ни про громкость нет
+-- (режим ReplayGain на сеанс ставит сам движок)
+UI.write_text(H .. "\\vlcrc", "#audio-replay-gain-mode=none\n")
+local hp1 = table.concat(UI.health_problems(H), "|")
+check("vlcrc без автозапуска — без замечаний про автозапуск и выравнивание громкости",
+    not hp1:find("автозапуск", 1, true) and not hp1:find("выравнивание громкости выключено", 1, true), hp1)
+check("нет движка — замечание", hp1:find("движок MV Mix не найден", 1, true) ~= nil, hp1)
+check("нет инструментов — замечание", hp1:find("разметка громкости недоступна", 1, true) ~= nil, hp1)
+-- в vlcrc остался автозапуск от старой версии установщика
+UI.write_text(H .. "\\vlcrc", "extraintf=luaintf\nlua-intf=mvmix\n")
+local hp1b = table.concat(UI.health_problems(H), "|")
+check("старый автозапуск в vlcrc — замечание с подсказкой переустановить",
+    hp1b:find("остался автозапуск MV Mix", 1, true) ~= nil and hp1b:find("install.bat", 1, true) ~= nil, hp1b)
+UI.write_text(H .. "\\vlcrc", "extraintf=luaintf{intf=mvmix}\n")
+check("остаток в форме luaintf{intf=mvmix} — тоже замечание",
+    table.concat(UI.health_problems(H), "|"):find("остался автозапуск", 1, true) ~= nil)
+UI.write_text(H .. "\\vlcrc", "extraintf=rc\nlua-intf=other\n")
+check("свои интерфейс и скрипт пользователя замечанием не считаются",
+    not table.concat(UI.health_problems(H), "|"):find("автозапуск", 1, true))
 UI.write_text(H .. "\\lua\\intf\\mvmix.lua", "--[[\n MV Mix\n Версия 1.0.1\n]]\n")
 local hp2 = table.concat(UI.health_problems(H), "|")
 check("движок другой версии — замечание", hp2:find("версии 1.0.1", 1, true) ~= nil, hp2)
 UI.write_text(H .. "\\lua\\intf\\mvmix.lua", "--[[\n MV Mix\n Версия 1.0.2\n]]\n")
 UI.write_text(H .. "\\mvmix\\ffmpeg.exe", "x"); UI.write_text(H .. "\\mvmix\\mvmix_tag.ps1", "x")
-check("всё на месте — замечаний нет", #UI.health_problems(H) == 0, table.concat(UI.health_problems(H), "|"))
-UI.write_text(H .. "\\vlcrc", "#audio-replay-gain-mode=none\n")
-local hp3 = table.concat(UI.health_problems(H), "|")
-check("сброшенные настройки VLC (нет extraintf, режим none) — два замечания",
-    hp3:find("автозапуск", 1, true) ~= nil and hp3:find("выравнивание громкости выключено", 1, true) ~= nil, hp3)
-UI.write_text(H .. "\\vlcrc", "extraintf=luaintf{intf=mvmix}\naudio-replay-gain-mode=track\n")
-check("ярлык-вариант запуска (параметр в extraintf) и режим track — автозапуск в порядке",
-    not table.concat(UI.health_problems(H), "|"):find("автозапуск", 1, true))
+UI.write_text(H .. "\\vlcrc", "#extraintf=\n")
+check("всё на месте, в vlcrc автозапуска нет — замечаний нет", #UI.health_problems(H) == 0, table.concat(UI.health_problems(H), "|"))
 check("условие версии VLC: 3.0.24 и 3.1.0 — да, 3.0.23 и 4.0.0 — нет",
     UI.vlc_version_supported("3.0.24 Vetinari") and UI.vlc_version_supported("3.1.0 Vetinari")
     and not UI.vlc_version_supported("3.0.23 Vetinari") and not UI.vlc_version_supported("4.0.0"))

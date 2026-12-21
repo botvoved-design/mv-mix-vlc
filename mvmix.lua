@@ -4,8 +4,9 @@
  Версия 1.0.2
 ================================================================
  Что делает:
-   * при каждом запуске VLC сканирует локальную папку с клипами
-     (пусто = спросить диалогом при первом запуске);
+   * запускается ярлыком «MV Mix» (VLC с движком): сканирует локальную
+     папку с клипами (пусто = спросить диалогом при первом запуске).
+     Обычный VLC плагин не трогает — движок в нём не загружается;
    * строит плейлист в СЛУЧАЙНОМ порядке с правилом:
      один исполнитель — не чаще 1 раза в N файлов подряд
      (N = window, по умолчанию 10);
@@ -20,7 +21,11 @@
      движок не меняет;
    * опционально (folder_sync=yes) синхронизирует папку и ВО ВРЕМЯ
      воспроизведения;
-   * встроенный Random/Loop VLC выключает — порядок только наш.
+   * встроенный Random/Loop VLC выключает — порядок только наш;
+   * файл, открытый в окне MV Mix вручную (перетаскиванием, «Медиа →
+     Открыть файл»), не прерывает и после него автоплейлист не включается;
+     снова запустить — кнопкой «Пересобрать плейлист сейчас» в окне
+     настроек или заново ярлыком.
 
  Исполнитель определяется (в порядке приоритета):
    1) имя подпапки, если файл лежит в "<папка>\<Исполнитель>\...";
@@ -476,6 +481,11 @@ end
 -- или nil, если папка недоступна.
 local function scan_folder(folder, recursive)
     folder = folder:gsub("[\\/]+$", "")
+    -- адрес файла (vlc.strings.make_uri) VLC строит только по пути вида
+    -- Windows: есть в пути прямая черта и кириллица — адрес не создаётся, и
+    -- плейлист выходит пустым. Папку, вписанную с «/» (как её могли набрать
+    -- от руки в настройках), приводим к виду «D:\папка»
+    folder = folder:gsub("/", "\\")
     local files = {}
     local stack = { { path = folder, depth = 0, artist = nil } }
     while #stack > 0 do
@@ -650,7 +660,6 @@ local cfg = {
     hide_track_title  = true,   -- не показывать название трека поверх видео
     fixed_video_window = true,  -- не менять размер окна между клипами
     restart_on_stop   = true,   -- пересобирать и играть при остановке/конец прохода
-    takeover          = "auto", -- auto | always | if_empty
     -- громкость
     target_lufs       = -16,    -- целевая громкость при разметке, LUFS
 }
@@ -674,7 +683,12 @@ end
 local function default_cfg_text()
     return table.concat({
         "# MV Mix — настройки (кодировка UTF-8)",
-        "# Папка с музыкальными видео (пусто = спросить при запуске VLC):",
+        "# Править можно и здесь, и в окне: Вид → MV Mix",
+        "# Автоплейлист запускается ярлыком «MV Mix»; обычный VLC плагин",
+        "# не трогает. Сторонний файл, открытый в окне MV Mix, играет до конца,",
+        "# автоплейлист после него не включается: снова запустить — кнопкой",
+        "# «Пересобрать плейлист сейчас» в окне настроек или заново ярлыком.",
+        "# Папка с музыкальными видео (пусто = спросить при запуске):",
         "folder=",
         "# Минимальная дистанция между клипами одного исполнителя (файлов):",
         "window=10",
@@ -684,7 +698,7 @@ local function default_cfg_text()
         "recursive=no",
         "# Синхронизировать папку ВО ВРЕМЯ воспроизведения (удаление старых/добавление",
         "# новых файлов в непроигранной части). По умолчанию папка сканируется только",
-        "# при запуске VLC и при пересборке в конце прохода:",
+        "# при запуске и при пересборке в конце прохода:",
         "folder_sync=no",
         "# Не показывать название трека поверх видео:",
         "hide_track_title=yes",
@@ -693,10 +707,6 @@ local function default_cfg_text()
         "fixed_video_window=yes",
         "# Пересобирать плейлист и продолжать при остановке/конце прохода:",
         "restart_on_stop=yes",
-        "# auto — при обычном запуске управлять плейлистом; если VLC открыт",
-        "# с конкретным файлом — не мешать, подхватить после его окончания;",
-        "# always — всегда заменять; if_empty — только если плейлист пуст:",
-        "takeover=auto",
         "",
         "# --- Громкость ---",
         "# Целевая громкость при разметке метаданных, LUFS",
@@ -706,6 +716,7 @@ local function default_cfg_text()
         "",
     }, "\r\n")
 end
+M.default_cfg_text = default_cfg_text
 
 local function cfg_dir_path()
     local ok, dir = pcall(vlc.config.configdir)
@@ -803,7 +814,6 @@ local function load_config()
             elseif k == "hide_track_title" then cfg.hide_track_title = bool_val(v, cfg.hide_track_title)
             elseif k == "fixed_video_window" then cfg.fixed_video_window = bool_val(v, cfg.fixed_video_window)
             elseif k == "restart_on_stop" then cfg.restart_on_stop = bool_val(v, cfg.restart_on_stop)
-            elseif k == "takeover" then cfg.takeover = v:lower()
             elseif k == "target_lufs" then cfg.target_lufs = tonumber(v) or cfg.target_lufs
             end
         end
@@ -811,9 +821,9 @@ local function load_config()
     cfg.window = math.max(2, cfg.window)
     cfg.poll = math.max(2, cfg.poll)
     cfg.target_lufs = math.max(-30, math.min(-8, cfg.target_lufs))
-    log_info(string.format("конфиг: папка=%s, окно=%d, опрос=%d c, рекурсия=%s, folder_sync=%s, takeover=%s, "
+    log_info(string.format("конфиг: папка=%s, окно=%d, опрос=%d c, рекурсия=%s, folder_sync=%s, "
         .. "цель громкости=%s LUFS",
-        cfg.folder, cfg.window, cfg.poll, tostring(cfg.recursive), tostring(cfg.folder_sync), cfg.takeover,
+        cfg.folder, cfg.window, cfg.poll, tostring(cfg.recursive), tostring(cfg.folder_sync),
         tostring(cfg.target_lufs)))
     return content
 end
@@ -827,9 +837,8 @@ local state = {
     last_order        = nil,     -- последний полный порядок (для стыка проходов)
     end_rebuilt       = false,   -- защита от повторной пересборки конца
     cfg_raw           = nil,     -- сырое содержимое mvmix.cfg (детект изменений)
-    seen_playing      = false,   -- видели ли воспроизведение (для takeover=auto)
-    foreign_id        = nil,     -- чужой элемент и его время (повтор в VLC при takeover=auto)
-    foreign_t         = nil,
+    our_ids           = {},      -- элементы плейлиста, поставленные движком: пока играет
+                                 -- один из них, движок управляет воспроизведением
     -- разметка метаданных громкости (при сборке плейлиста)
     tag_failed        = {},      -- файлы, у которых замер не удался (до конца сеанса)
     worker_restarts   = 0,       -- перезапусков рабочего процесса в текущей разметке
@@ -841,32 +850,51 @@ local state = {
 -- остаётся, но убираем два самых заметных эффекта: надпись названия
 -- трека поверх видео и скачки размера окна при разном разрешении.
 ----------------------------------------------------------------------
+-- Настройка на сеанс MV Mix. Одного vlc.config.set мало: режим ReplayGain
+-- звуковому выходу VLC достаётся собственной копией при его создании (а
+-- выход появляется раньше движка), а параметр командной строки запуска
+-- заслоняет конфигурацию. Поэтому значение пишется во все три места, где
+-- оно может храниться: конфигурация VLC, переменная libvlc (если есть) и
+-- сам звуковой выход (если уже есть)
+local function session_option(name, value)
+    pcall(vlc.config.set, name, value)
+    local ok, lib = pcall(vlc.object.libvlc)
+    if ok and lib then
+        local has = pcall(vlc.var.get, lib, name)
+        if has then pcall(vlc.var.set, lib, name, value) end
+    end
+    local ok_aout, aout = pcall(vlc.object.aout)
+    if ok_aout and aout then pcall(vlc.var.set, aout, name, value) end
+end
+
 local function apply_screen_options()
     -- внимание к типам: vlc.config.set строгий — булевы опции
     -- принимают только true/false, целочисленные — числа
     -- qt-continue: 0=Never, 1=Ask, 2=Always (!). Нам нужен 0 — никогда
     -- не возобновлять позицию: каждый проход всегда с начала клипа
-    pcall(vlc.config.set, "qt-continue", 0)
+    session_option("qt-continue", 0)
     if cfg.hide_track_title then
         -- video-title-* читается при создании видеоокна, поэтому
         -- применяется с первого же клипа
-        pcall(vlc.config.set, "video-title-show", false)
-        pcall(vlc.config.set, "video-title-timeout", 0)
+        session_option("video-title-show", false)
+        session_option("video-title-timeout", 0)
     end
     if cfg.fixed_video_window then
         -- окно не подстраивается под разрешение клипа: картинка
         -- вписывается, окно не "прыгает" между клипами
-        pcall(vlc.config.set, "qt-video-autoresize", false)
+        session_option("qt-video-autoresize", false)
     end
     -- ReplayGain: теги применяются только в режиме track/album (по умолчанию
-    -- у VLC — «нет»). Надёжно это прописывает установщик (vlcrc); здесь —
-    -- на случай, если аудиовыход создаётся уже после запуска движка
-    pcall(vlc.config.set, "audio-replay-gain-mode", "album")
-    pcall(vlc.config.set, "audio-replay-gain-default", -5)
-    pcall(vlc.config.set, "audio-replay-gain-preamp", 0.0)
-    pcall(vlc.config.set, "audio-replay-gain-peak-protection", true)
+    -- у VLC — «нет»). Установщик в vlcrc ничего не пишет — обычный VLC
+    -- плагин не трогает, — поэтому режим задаётся здесь, на сеанс MV Mix.
+    -- Режим читается с копии звукового выхода, преамп и защита пиков —
+    -- на лету из libvlc/конфигурации: session_option закрывает оба случая
+    session_option("audio-replay-gain-mode", "album")
+    session_option("audio-replay-gain-default", -5)
+    session_option("audio-replay-gain-preamp", 0.0)
+    session_option("audio-replay-gain-peak-protection", true)
     -- «Усиление звука» движок не меняет: на всякий случай 1.0
-    pcall(vlc.config.set, "gain", 1.0)
+    session_option("gain", 1.0)
 end
 
 ----------------------------------------------------------------------
@@ -896,14 +924,6 @@ local function modes_off()
     pcall(vlc.playlist.repeat_, "off")
 end
 
--- Включён ли в VLC «Повтор» (кнопка/настройка loop на объекте плейлиста)
-local function vlc_loop_is_on()
-    local ok, pl = pcall(vlc.object.playlist)
-    if not ok or not pl then return false end
-    local okv, v = pcall(vlc.var.get, pl, "loop")
-    return okv and v == true
-end
-
 ----------------------------------------------------------------------
 -- Полная пересборка: скан папки -> разметка файлов с пустыми тегами ->
 -- порядок -> плейлист -> играем
@@ -931,12 +951,14 @@ local function full_rebuild(reason)
 
     -- Разметка файлов с пустыми метаданными громкости — только здесь, при
     -- сборке плейлиста. Пока она идёт, сборка ждёт; если пользователь тем
-    -- временем открыл в VLC свой файл — не мешаем, соберём в другой раз.
+    -- временем открыл в VLC свой файл — не мешаем; автоплейлист после
+    -- этого файла сам не включается (запуск — из окна настроек или ярлыком).
     local todo, tagged_n, taggable_n = untagged_files(files)
     if #todo > 0 then
         local ok, failed, cancelled = tag_files(todo, reason)
         if cancelled and foreign_item_present() then
-            log_info("подготовка плейлиста отложена: в VLC открыт другой файл")
+            log_info("подготовка плейлиста прекращена: в VLC открыт другой файл — "
+                .. "автоплейлист после него не включается")
             state.grace_until = vlc.misc.mdate() + cfg.poll * 1000000
             return false
         end
@@ -986,6 +1008,8 @@ local function full_rebuild(reason)
     pcall(vlc.playlist.enqueue, batch)
     modes_off()
     local ch = pl_items()
+    state.our_ids = {}                      -- список только что собран нами целиком
+    for _, it in ipairs(ch) do state.our_ids[it.id] = true end
     if ch[1] then
         pcall(vlc.playlist.gotoitem, ch[1].id) -- детерминированный старт с 1-го
     end
@@ -1521,7 +1545,17 @@ local function sync_tail()
     for i, rec in ipairs(order) do
         batch[i] = { path = rec.uri, name = rec.display }
     end
-    if #batch > 0 then pcall(vlc.playlist.enqueue, batch) end
+    if #batch > 0 then
+        pcall(vlc.playlist.enqueue, batch)
+        -- новые элементы хвоста — тоже наши (в плейлисте, кроме них,
+        -- остались только элементы проигранной части)
+        state.our_ids = state.our_ids or {}
+        local known = {}
+        for _, r in ipairs(prefix) do known[r.id] = true end
+        for _, it in ipairs(pl_items()) do
+            if not known[it.id] then state.our_ids[it.id] = true end
+        end
+    end
     log_info(string.format(
         "папка изменена: хвост пересобран (%d впереди, нарушений окна %d)",
         #order, stats.forced))
@@ -1530,42 +1564,43 @@ end
 ----------------------------------------------------------------------
 -- Один шаг мониторинга
 ----------------------------------------------------------------------
+-- Автоплейлист уступает дорогу файлу, который открыл пользователь
+local HANDS_OFF = "открыт сторонний файл — автоплейлист не вмешивается и после него не включается"
+
+-- В плейлисте есть хоть один элемент, поставленный не движком (или он пуст)
+local function playlist_changed_by_user()
+    local ch = pl_items()
+    if #ch == 0 then return true end
+    for _, it in ipairs(ch) do
+        if not state.our_ids[it.id] then return true end
+    end
+    return false
+end
+
 local function step()
-    if not state.owned then
-        -- takeover=auto: VLC открыт со сторонним файлом — не мешаем;
-        -- когда его досмотрят или остановят — подхватываем автоплейлист
-        if cfg.takeover == "auto" then
-            local st = vlc.playlist.status()
-            if st == "playing" or st == "paused" then
-                state.seen_playing = true
-                -- Если в VLC включён «Повтор», чужой файл никогда не
-                -- «закончится» — он начнётся снова. Скачок времени к началу
-                -- при включённом повторе считаем окончанием и подхватываем
-                -- автоплейлист (иначе он ждал бы вечно).
-                local cur = pl_current_id()
-                local inp = vlc.object.input()
-                local t = inp and tonumber(vlc.var.get(inp, "time")) or nil
-                if cur and cur == state.foreign_id and t and state.foreign_t
-                        and t < 1000000 and state.foreign_t - t > 2000000
-                        and vlc_loop_is_on() then
-                    log_info("сторонний файл проигран (в VLC включён повтор) — включаю автоплейлист")
-                    if trim(cfg.folder or "") == "" then
-                        ensure_folder()
-                    end
-                    full_rebuild("после стороннего файла")
-                elseif cur ~= state.foreign_id then
-                    state.foreign_id, state.foreign_t = cur, nil
-                else
-                    state.foreign_t = t
-                end
-            elseif state.seen_playing and st == "stopped" then
-                log_info("сторонний файл закончился — включаю автоплейлист")
-                if trim(cfg.folder or "") == "" then
-                    ensure_folder()
-                end
-                full_rebuild("после стороннего файла")
-            end
+    local st = vlc.playlist.status()
+
+    -- Движок управляет только клипами, которые сам поставил в плейлист.
+    -- Файл, открытый вручную (перетащили клип, «Медиа → Открыть файл»),
+    -- не трогаем — и после него автоплейлист не включается
+    if st == "playing" or st == "paused" then
+        local cur = pl_current_id()
+        local ours = cur ~= nil and state.our_ids[cur] == true
+        if ours and not state.owned then
+            state.owned = true
+            log_info("снова играет клип из автоплейлиста — продолжаю")
+        elseif not ours and state.owned then
+            state.owned = false
+            log_info(HANDS_OFF)
         end
+    elseif state.owned and playlist_changed_by_user() then
+        -- плейлист очистили или в нём появился чужой элемент (пользователь
+        -- открывает свой файл): остановка — не конец прохода, не пересобираем
+        state.owned = false
+        log_info(HANDS_OFF)
+    end
+
+    if not state.owned then
         -- явная команда «пересобрать» из окна настроек работает и здесь
         local marker = cfg_dir_path() .. "\\mvmix.reload"
         if uexists(marker) then
@@ -1578,7 +1613,7 @@ local function step()
         return
     end
     check_config_changes()
-    local st = vlc.playlist.status()
+    st = vlc.playlist.status()
     local now = vlc.misc.mdate()
 
     if st == "stopped" then
@@ -1671,19 +1706,12 @@ end
 M.vlc_version_supported = vlc_version_supported
 
 local function run()
-    local foreign = #pl_items() > 0   -- VLC открыт с конкретным файлом
-
-    if cfg.takeover == "if_empty" and foreign then
-        log_info("плейлист не пуст (takeover=if_empty) — управление не берётся")
-        return
-    end
-
-    if foreign and cfg.takeover ~= "always" then
-        -- auto: не трогаем чужой файл; автоплейлист подключится после его
-        -- окончания (см. step), а «пересобрать» — через окно настроек
+    if #pl_items() > 0 then
+        -- VLC запущен с файлом, а не ярлыком «MV Mix»: не трогаем его,
+        -- автоплейлист после него не включается
         state.owned = false
         log_info("в VLC открыт сторонний файл — автоплейлист не вмешивается "
-            .. "и подключится после его окончания")
+            .. "и после него не включается (запуск — ярлыком «MV Mix»)")
     else
         if trim(cfg.folder or "") == "" then
             log_info("папка не задана — первичная настройка")
@@ -1701,7 +1729,7 @@ local function run()
             if state.step_err > 10 then
                 -- устойчивый сбой (обычно — после обновления VLC): движок
                 -- останавливается сам и возвращает VLC штатную громкость
-                pcall(vlc.config.set, "gain", 1.0)
+                session_option("gain", 1.0)
                 log_err("шаг мониторинга падает " .. state.step_err .. " раз подряд — "
                     .. "движок остановлен. VLC " .. vlc_version()
                     .. ": сообщите разработчику или переустановите MV Mix")

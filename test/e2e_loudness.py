@@ -8,15 +8,24 @@
 #
 # 1) движок при сборке плейлиста размечает оба клипа (изолированный профиль,
 #    копии файлов; реальный %APPDATA%\vlc не трогается);
-# 2) VLC в режиме ReplayGain album (как прописывает установщик) проигрывает
-#    начало и конец каждого клипа, звук пишется в WAV;
+# 2) VLC с параметрами ReplayGain в командной строке (альбом, преамп 0)
+#    проигрывает начало и конец каждого клипа, звук пишется в WAV;
 # 3) по корреляции огибающих находится, какой именно участок источника
 #    прозвучал в записи (VLC трактует --start-time/--stop-time по-своему);
 #    измеряется громкость (EBU R128) записи и того же участка без поправки:
 #    применённая поправка должна совпасть с меткой, скачок громкости на
 #    переходе «тихий → громкий» и «громкий → тихий» — уменьшиться на разницу
-#    меток, пики на выходе — не выше −1 dBTP.
-# Если записи cap_*.wav уже есть — фазы 1–2 пропускаются (только анализ).
+#    меток, пики на выходе — не выше −1 dBTP;
+# 4) главное звено схемы «запуск ярлыком»: сессия самого движка в VLC, где
+#    ReplayGain на старте выключен. Ключи ReplayGain заданы командной строкей
+#    со значениями VLC по умолчанию: это жёстче чистого vlcrc (тест читает
+#    настоящий vlcrc, где могут остаться записи старого установщика) —
+#    переменная командной строки заслоняет конфигурацию, и движок должен
+#    заменить и её. Поправка обязана примениться; контроль: тот же запуск без
+#    движка — поправка 0 дБ. MV_TEST_RG_PLAIN=1 — без закрепления (как в
+#    ярлыке), годится только когда настоящий vlcrc уже чист.
+# Если записи cap_*.wav уже есть — фазы 1–3 пропускаются (только анализ
+# записей); фаза 4 выполняется всегда.
 # usage: python -I e2e_loudness.py
 import json, math, os, re, shutil, struct, subprocess, sys, time
 sys.stdout.reconfigure(encoding="utf-8")
@@ -95,13 +104,24 @@ def rg_tags(path):
     p = re.match(r"\s*([+\-]?\d+\.?\d*)", tags.get("REPLAYGAIN_TRACK_PEAK", ""))
     return (float(g.group(1)), float(p.group(1))) if g and p else None
 
-def render(path, ss, t, cap):
-    """VLC (ReplayGain album, громкость 100%) играет участок [ss, ss+t), звук -> WAV"""
+RG_ALBUM = ["--audio-replay-gain-mode=album", "--audio-replay-gain-default=0",
+            "--audio-replay-gain-preamp=0"]
+# ReplayGain выключен, остальные ключи — значения VLC по умолчанию; заданные
+# командной строкой, они заслоняют конфигурацию — движок обязан заменить их сам
+RG_OFF = ["--audio-replay-gain-mode=none", "--audio-replay-gain-default=0",
+          "--audio-replay-gain-preamp=-7", "--audio-replay-gain-peak-protection"]
+# MV_TEST_RG_PLAIN=1 — не закреплять ключи командной строкой (так запускается
+# ярлык): годится, только когда настоящий vlcrc уже чист — после установки
+# этой версии поверх реального профиля
+RG_PIN = [] if os.environ.get("MV_TEST_RG_PLAIN") else RG_OFF
+
+def render(path, ss, t, cap, rg=None):
+    """VLC (громкость 100%) играет участок [ss, ss+t), звук -> WAV;
+    rg — параметры ReplayGain командной строки (по умолчанию — альбом, преамп 0)"""
     if os.path.exists(cap): os.remove(cap)
     p = subprocess.Popen([VLC, "-I", "dummy", "--dummy-quiet", "--extraintf=", "--no-video", "--play-and-exit",
                           "--aout=afile", "--audiofile-file=" + cap, "--audiofile-format=float32",
-                          "--audio-replay-gain-mode=album", "--audio-replay-gain-default=0",
-                          "--audio-replay-gain-preamp=0", "--volume=256",
+                          *(RG_ALBUM if rg is None else rg), "--volume=256",
                           "--start-time=%g" % ss, "--stop-time=%g" % (ss + t), path],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
@@ -148,7 +168,7 @@ else:
             sys.exit("не получилось сделать копию без меток: " + name)
     iso = vlciso.make_profile(E, "loud")
     iso["put_cfg"](["folder=" + CLIPS, "window=10", "poll=2", "recursive=no", "folder_sync=no",
-                    "hide_track_title=yes", "fixed_video_window=yes", "restart_on_stop=yes", "takeover=always",
+                    "hide_track_title=yes", "fixed_video_window=yes", "restart_on_stop=yes",
                     "target_lufs=-16", ""])
     vlciso.write_observer(iso["intf"], os.path.join(E, "obs.tsv"))
     print("движок: сборка плейлиста с разметкой двух реальных клипов (замер ffmpeg)...", flush=True)
@@ -224,5 +244,66 @@ whole_before = meas[LOUD][0] - meas[QUIET][0]
 whole_after = (meas[LOUD][0] + tags[LOUD][0]) - (meas[QUIET][0] + tags[QUIET][0])
 rep(abs(whole_after) <= 1.0, "громкость целых клипов после выравнивания: %.2f и %.2f LUFS (разница %.2f дБ; было %.2f дБ)" % (
     meas[QUIET][0] + tags[QUIET][0], meas[LOUD][0] + tags[LOUD][0], whole_after, whole_before))
-print("\n== " + ("ПЕРЕХОД ТИХИЙ ↔ ГРОМКИЙ: ВСЁ ПРОЙДЕНО" if results and all(results) else "ЕСТЬ ПРОВАЛЫ (%d)" % results.count(False)) + " ==")
+# ---------------------------------------------------------------- 4) движок сам включает выравнивание
+def fix_wav(path):
+    """VLC завершён принудительно — размеры в заголовке WAV не выставлены; правим по длине файла"""
+    data = bytearray(open(path, "rb").read())
+    if len(data) >= 12 and data[:4] == b"RIFF":
+        struct.pack_into("<I", data, 4, len(data) - 8)
+        p = 12
+        while p + 8 <= len(data):
+            size = struct.unpack_from("<I", data, p + 4)[0]
+            if data[p:p + 4] == b"data":
+                struct.pack_into("<I", data, p + 4, len(data) - p - 8)
+                break
+            p += 8 + size + (size & 1)
+        open(path, "wb").write(data)
+
+def segment(cap, name):
+    """(запись, тот же участок источника без поправки) по корреляции огибающих | None"""
+    loc = locate(momentary(cap), src_env[name])
+    if not loc: return None
+    return loudness(cap), loudness(os.path.join(CLIPS, name), loc[2], loc[3] - loc[2])
+
+SESS = 25                                   # секунд звучания клипа в сессии движка
+for name in (QUIET, LOUD):
+    label, path = LABEL[name], os.path.join(CLIPS, name)
+    applied = min(tags[name][0], -20 * math.log10(tags[name][1]))
+    gain_of = lambda s: s[0][0] - s[1][0] if s else float("nan")
+    # контроль: без движка, ReplayGain на старте выключен
+    cap = os.path.join(E, "ctl_%s.wav" % label)
+    render(path, 0.0, SESS, cap, RG_PIN)
+    ctl = segment(cap, name)
+    rep(ctl is not None and abs(gain_of(ctl)) <= 0.2,
+        "%s: без движка и с выключенным ReplayGain поправка не применяется (%+.2f дБ)" % (label, gain_of(ctl)))
+    # сессия движка: в папке один размеченный клип, ReplayGain на старте выключен
+    one = os.path.join(E, "one_" + label); os.makedirs(one, exist_ok=True)
+    link = os.path.join(one, name)
+    if not os.path.exists(link):
+        try: os.link(path, link)
+        except OSError: shutil.copyfile(path, link)
+    iso = vlciso.make_profile(E, "loud")
+    iso["put_cfg"](["folder=" + one, "window=10", "poll=2", "recursive=no", "folder_sync=no",
+                    "hide_track_title=yes", "fixed_video_window=yes", "restart_on_stop=yes",
+                    "target_lufs=-16", ""])
+    cap = os.path.join(E, "eng_%s.wav" % label)
+    if os.path.exists(cap): os.remove(cap)
+    vlc = vlciso.launch(["-I", "dummy", "--extraintf", "luaintf{intf=%s}" % vlciso.ENGINE_INTF,
+                         "--no-video", "--aout=afile", "--audiofile-file=" + cap,
+                         "--audiofile-format=float32", "--volume=256", *RG_PIN], iso["env"])
+    t0 = time.time()
+    while time.time() - t0 < 40 and vlc.poll() is None and not (os.path.exists(cap) and os.path.getsize(cap) > 100000):
+        time.sleep(0.2)
+    time.sleep(SESS)
+    if vlc.poll() is None:
+        vlc.kill(); vlc.wait(timeout=10)
+    vlciso.stop_workers(iso["env"], iso["prof"])
+    fix_wav(cap)
+    eng = segment(cap, name) if os.path.exists(cap) else None
+    ok = eng is not None and abs(gain_of(eng) - applied) <= 0.2
+    rep(ok, "%s: сессия движка при выключенном на старте ReplayGain — VLC применил поправку %+.2f дБ (метка %+0.2f)" % (
+        label, gain_of(eng), applied))
+    rep(ok and eng[0][1] <= -1.0, "%s: пик на выходе %+.2f dBTP (не выше −1)" % (label, eng[0][1] if eng else float("nan")))
+
+print("\n== " + ("ВЫРАВНИВАНИЕ ГРОМКОСТИ: ВСЁ ПРОЙДЕНО" if results and all(results) else "ЕСТЬ ПРОВАЛЫ (%d)" % results.count(False)) + " ==")
 sys.exit(0 if results and all(results) else 1)

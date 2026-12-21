@@ -181,6 +181,18 @@ check("причина: последняя содержательная стро�
 check("причина не найдена — пусто", MM.diag_tail(nil) == "" and MM.diag_tail("{}\n}\n") == "" and MM.diag_tail("Error opening output files: Invalid argument") == "")
 
 ----------------------------------------------------------------------
+w("== Файл настроек: окно и движок пишут одинаковые пояснения ==")
+-- окно при «Сохранить» не должно обеднять mvmix.cfg: его текст для значений
+-- по умолчанию совпадает с файлом, который движок создаёт при первом запуске
+local uok, UI = pcall(dofile, [[D:\Coding\PlayListVLS\mvmix_ui.lua]])
+check("mvmix_ui.lua загружается рядом с движком", uok and type(UI) == "table" and type(UI.build_cfg) == "function")
+if uok then
+    local utext = UI.build_cfg({})
+    check("текст окна для умолчаний = файл движка по умолчанию", utext == MM.default_cfg_text(),
+        utext == MM.default_cfg_text() and "" or ("длины " .. #utext .. " и " .. #MM.default_cfg_text()))
+end
+
+----------------------------------------------------------------------
 w("== Форматы для разметки (taggable) ==")
 check("MP4/M4V/MOV размечаются", MM.taggable([[D:\Clips\a.mp4]]) and MM.taggable([[D:\Clips\B.M4V]]) and MM.taggable([[D:\Clips\c.Mov]]))
 check("прочие — нет", not MM.taggable([[D:\Clips\a.mkv]]) and not MM.taggable([[D:\Clips\a.avi]]) and not MM.taggable([[D:\Clips\noext]]) and not MM.taggable(""))

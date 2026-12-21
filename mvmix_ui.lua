@@ -10,9 +10,11 @@
  «пересобрать» — движок подхватывает её сам в течение нескольких
  секунд, перезапускать VLC не нужно.
 
- Здесь же — простая диагностика: настроен ли автозапуск в VLC, на
- месте ли движок и инструменты разметки (пригодится после обновления
- VLC, если оно сбросит настройки).
+ Здесь же — простая диагностика: не остался ли в настройках VLC автозапуск
+ от старой версии, на месте ли движок и инструменты разметки (пригодится
+ после обновления VLC, если оно сбросит настройки).
+
+ Автоплейлист запускается ярлыком «MV Mix»; обычный VLC это окно не трогает.
 
  Рассчитан на VLC 3.0.24 или новее (в рамках 3.x), Windows 10/11.
 ================================================================
@@ -38,10 +40,12 @@ local DEFAULTS = {
     hide_track_title  = true,
     fixed_video_window = true,
     restart_on_stop   = true,
-    takeover          = "auto",
     -- громкость
     target_lufs       = -16,   -- целевая громкость при разметке
 }
+
+-- Ключи прежних версий: движок их больше читает, окно при сохранении убирает
+local RETIRED = { takeover = true }
 
 -- Цели громкости для списка в окне
 local TARGETS = { -14, -16, -18 }
@@ -94,28 +98,90 @@ local function parse_cfg(text)
 end
 M.parse_cfg = parse_cfg
 
--- Сборка текста конфига из таблицы (отсутствующие ключи — из умолчаний)
+-- Пояснения к ключам — те же, что в файле, который движок создаёт при первом
+-- запуске (mvmix.lua, default_cfg_text). Раньше окно при «Сохранить» писало
+-- файл без пояснений, и прочитать описание ключа было негде. Совпадение
+-- обоих текстов проверяет test\check_tags.lua.
+local CFG_HEAD = {
+    "# MV Mix — настройки (кодировка UTF-8)",
+    "# Править можно и здесь, и в окне: Вид → MV Mix",
+    "# Автоплейлист запускается ярлыком «MV Mix»; обычный VLC плагин",
+    "# не трогает. Сторонний файл, открытый в окне MV Mix, играет до конца,",
+    "# автоплейлист после него не включается: снова запустить — кнопкой",
+    "# «Пересобрать плейлист сейчас» в окне настроек или заново ярлыком.",
+}
+local CFG_KEYS = { "folder", "window", "poll", "recursive", "folder_sync", "hide_track_title",
+                   "fixed_video_window", "restart_on_stop" }
+local CFG_BOOL = { recursive = true, folder_sync = true, hide_track_title = true,
+                   fixed_video_window = true, restart_on_stop = true }
+local CFG_NOTES = {
+    folder = {
+        "# Папка с музыкальными видео (пусто = спросить при запуске):",
+    },
+    window = {
+        "# Минимальная дистанция между клипами одного исполнителя (файлов):",
+    },
+    poll = {
+        "# Интервал проверки статуса воспроизведения (реакция на конец прохода), секунд:",
+    },
+    recursive = {
+        "# Сканировать подпапки (в подпапке верхнего уровня ищется исполнитель):",
+    },
+    folder_sync = {
+        "# Синхронизировать папку ВО ВРЕМЯ воспроизведения (удаление старых/добавление",
+        "# новых файлов в непроигранной части). По умолчанию папка сканируется только",
+        "# при запуске и при пересборке в конце прохода:",
+    },
+    hide_track_title = {
+        "# Не показывать название трека поверх видео:",
+    },
+    fixed_video_window = {
+        "# Не менять размер видеоокна между клипами разного разрешения",
+        "# (переключение спокойнее: без скачков окна, картинка вписывается):",
+    },
+    restart_on_stop = {
+        "# Пересобирать плейлист и продолжать при остановке/конце прохода:",
+    },
+    target_lufs = {
+        "# Целевая громкость при разметке метаданных, LUFS",
+        "# (−16 — как у большинства стриминговых сервисов; клипы тише поднимаются,",
+        "# громче — опускаются, перегрузка пиков не допускается):",
+    },
+}
+
+-- Сборка текста конфига из таблицы (отсутствующие ключи — из умолчаний).
+-- Ключи, добавленные от руки и не известные окну, переносятся в конец файла;
+-- ключи прежних версий (RETIRED) не переносятся.
 local function build_cfg(t)
     local m = {}
     for k, v in pairs(DEFAULTS) do m[k] = v end
     for k, v in pairs(t) do m[k] = v end
-    local function b(v) return v and "yes" or "no" end
-    local n = function(v) return (string.format("%g", v):gsub(",", ".")) end
-    return table.concat({
-        "# MV Mix — настройки (кодировка UTF-8)",
-        "# Править можно и здесь, и в окне: Вид → MV Mix",
-        "folder=" .. tostring(m.folder),
-        "window=" .. tostring(m.window),
-        "poll=" .. tostring(m.poll),
-        "recursive=" .. b(m.recursive),
-        "folder_sync=" .. b(m.folder_sync),
-        "hide_track_title=" .. b(m.hide_track_title),
-        "fixed_video_window=" .. b(m.fixed_video_window),
-        "restart_on_stop=" .. b(m.restart_on_stop),
-        "takeover=" .. tostring(m.takeover),
-        "target_lufs=" .. n(m.target_lufs),
-        "",
-    }, "\r\n")
+    local function val(k, v)
+        if CFG_BOOL[k] then return v and "yes" or "no" end
+        if k == "target_lufs" then return (string.format("%g", v):gsub(",", ".")) end
+        return tostring(v)
+    end
+    local lines = {}
+    for _, c in ipairs(CFG_HEAD) do lines[#lines + 1] = c end
+    local function add(k)
+        for _, c in ipairs(CFG_NOTES[k] or {}) do lines[#lines + 1] = c end
+        lines[#lines + 1] = k .. "=" .. val(k, m[k])
+    end
+    for _, k in ipairs(CFG_KEYS) do add(k) end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "# --- Громкость ---"
+    add("target_lufs")
+    local extra = {}
+    for k in pairs(m) do
+        if DEFAULTS[k] == nil and not RETIRED[k] then extra[#extra + 1] = k end
+    end
+    table.sort(extra)
+    if #extra > 0 then
+        lines[#lines + 1] = "# Ключи, добавленные от руки (окно настроек их не показывает):"
+        for _, k in ipairs(extra) do lines[#lines + 1] = k .. "=" .. tostring(m[k]) end
+    end
+    lines[#lines + 1] = ""
+    return table.concat(lines, "\r\n")
 end
 M.build_cfg = build_cfg
 
@@ -229,7 +295,8 @@ end
 M.last_tag_result = last_tag_result
 
 ----------------------------------------------------------------------
--- Диагностика: всё ли на месте для автозапуска и выравнивания громкости.
+-- Диагностика: не остался ли автозапуск от старой версии, всё ли на месте
+-- для выравнивания громкости.
 -- Возвращает список замечаний (пустой = всё в порядке).
 ----------------------------------------------------------------------
 local function engine_version(dir)
@@ -267,8 +334,9 @@ local function vlcrc_settings(dir, keys)
 end
 M.vlcrc_settings = vlcrc_settings
 
-local function autostart_ok(extr, lua)
-    -- либо extraintf=luaintf + lua-intf=mvmix, либо luaintf{intf=mvmix}
+-- В настройках VLC остался автозапуск MV Mix от старой версии установщика:
+-- либо extraintf=luaintf + lua-intf=mvmix, либо luaintf{intf=mvmix}
+local function autostart_left(extr, lua)
     if not extr then return false end
     if extr:find("luaintf{%s*intf=%s*mvmix%s*}") then return true end
     for entry in extr:gmatch("[^:,]+") do
@@ -276,6 +344,7 @@ local function autostart_ok(extr, lua)
     end
     return false
 end
+M.autostart_left = autostart_left
 
 local function tagging_tools_problem(base)
     base = base or data_dir()
@@ -300,12 +369,13 @@ local function health_problems(base)
         problems[#problems + 1] = "нужен VLC " .. VLC_MIN .. " или новее (в рамках 3.x), а этот VLC — "
             .. tostring(running)
     end
-    local s = vlcrc_settings(base, { "extraintf", "lua-intf", "audio-replay-gain-mode" })
-    if not autostart_ok(s.extraintf, s["lua-intf"]) then
-        problems[#problems + 1] = "автозапуск MV Mix не прописан в настройках VLC (так бывает после обновления или сброса настроек VLC)"
-    end
-    if s["audio-replay-gain-mode"] ~= "album" and s["audio-replay-gain-mode"] ~= "track" then
-        problems[#problems + 1] = "выравнивание громкости выключено в настройках VLC"
+    -- Установщик в vlcrc ничего не пишет: плейлист запускается ярлыком,
+    -- а настройки сеанса применяет движок. Остаток автозапуска в vlcrc —
+    -- след старой версии: с ним обычный VLC снова запускает плейлист
+    local s = vlcrc_settings(base, { "extraintf", "lua-intf" })
+    if autostart_left(s.extraintf, s["lua-intf"]) then
+        problems[#problems + 1] = "в настройках VLC остался автозапуск MV Mix от старой версии "
+            .. "(обычный VLC будет запускать плейлист) — запустите install.bat из папки MV Mix"
     end
     local ev = engine_version(base)
     if not ev then
@@ -320,15 +390,6 @@ local function health_problems(base)
     return problems
 end
 M.health_problems = health_problems
-
--- Восстановить автозапуск для текущего сеанса VLC (запомнится в vlcrc после
--- «Сохранить» в настройках VLC). Возвращает true, если обе установки прошли.
-local function repair_autostart()
-    local ok1 = pcall(vlc.config.set, "extraintf", "luaintf")
-    local ok2 = pcall(vlc.config.set, "lua-intf", "mvmix")
-    return ok1 and ok2
-end
-M.repair_autostart = repair_autostart
 
 ----------------------------------------------------------------------
 -- Список видеофайлов папки (те же расширения и правила, что у движка)
@@ -515,7 +576,7 @@ M.split_by_tags = split_by_tags
 -- Диалог (контекст расширения)
 ----------------------------------------------------------------------
 local dlg
-local w_folder, w_window, w_sync, w_hide, w_fixed, w_target, w_tagstat, w_status, w_repair
+local w_folder, w_window, w_sync, w_hide, w_fixed, w_target, w_tagstat, w_status
 
 local function refresh_tag_status()
     if not w_tagstat then return end
@@ -560,7 +621,7 @@ end
 
 -- Сохраняет настройки; возвращает папку (строку) | nil
 local function do_save(rebuild_now, quiet)
-    local t = read_cfg() -- сохраняем и не-UI ключи (poll, takeover и т.д.)
+    local t = read_cfg() -- сохраняем и не-UI ключи (poll и т.д.)
     local folder = trim(w_folder:get_text() or "")
     if folder == "" then
         w_status:set_text("Укажите папку с клипами!")
@@ -607,16 +668,6 @@ end
 
 function click_save()          do_save(false) end
 function click_save_rebuild()  do_save(true)  end
-
-function click_repair()
-    if repair_autostart() then
-        pcall(log_text, "INFO", "окно настроек: автозапуск восстановлен на текущий сеанс VLC")
-        update_status("Автозапуск восстановлен для этого запуска. Чтобы VLC его запомнил: Инструменты → Настройки → Сохранить, затем перезапустите VLC.")
-    else
-        pcall(log_text, "ERROR", "окно настроек: не удалось восстановить автозапуск (vlc.config.set)")
-        update_status("Не удалось изменить настройки VLC. Запустите install.bat из папки MV Mix — он пропишет автозапуск заново.")
-    end
-end
 
 function descriptor()
     return {
@@ -678,14 +729,8 @@ function activate()
     local problems = health_problems()
     local health = (#problems == 0) and "" or (" Состояние: " .. table.concat(problems, "; ") .. ".")
     local last = last_tag_result()
+    dlg:add_label("Запуск автоплейлиста — ярлык «MV Mix»; обычный VLC плагин не трогает.", 1, 9, 3, 1)
     w_status = dlg:add_label("…", 1, 10, 3, 1)
-    local need_repair = false
-    for _, p in ipairs(problems) do
-        if p:find("автозапуск", 1, true) then need_repair = true end
-    end
-    if need_repair then
-        dlg:add_button("Восстановить автозапуск", click_repair, 1, 9, 3, 1)
-    end
     pcall(function() dlg:update() end)
     update_status((last and ("Последняя разметка: " .. last .. ".") or "") .. health)
     refresh_tag_status()

@@ -12,7 +12,10 @@
 #   4) команда из окна настроек (mvmix.reload): пересборка без записи;
 #   5) «Остановить» в окне прогресса: разметка остановлена, плейлист всё
 #      равно собран и играет; недоразмеченное доразмечается при следующей
-#      пересборке.
+#      пересборке;
+#   6) во время разметки в VLC открыт чужой файл: разметка останавливается,
+#      файл играет до конца, автоплейлист после него сам не включается —
+#      команда из окна запускает его, недоразмечанное доразмечается.
 # VLC: --no-video (с фиктивным видеовыходом и аппаратным D3D11-декодером
 # падает сам VLC 3.0.24), --aout=dummy (реальное время, без звука).
 # usage: python -I e2e_tagging.py
@@ -27,8 +30,10 @@ sys.path.insert(0, T)
 import vlciso
 vlciso.suppress_error_ui()
 # корень теста можно перенести (MV_TEST_E): например, в путь с кириллицей и
-# пробелами — как профиль пользователя «C:\Users\Иван Петров\AppData»
-E = os.environ.get("MV_TEST_E") or os.path.join(T, "e2e_tag")
+# пробелами — как профиль пользователя «C:\Users\Иван Петров\AppData".
+# Разделители нормализуем: путь папки попадает в mvmix.cfg как есть, а адрес
+# файла в VLC строится по нему — годится только вид Windows (D:\…)
+E = os.path.normpath(os.environ.get("MV_TEST_E") or os.path.join(T, "e2e_tag"))
 SRC = os.path.join(E, "src")            # нетронутые фрагменты (эталоны)
 CLIPS = os.path.join(E, "Папка клипов")  # папка, которую видит движок (кириллическое имя)
 FFM = vlciso.FFM
@@ -119,7 +124,7 @@ PROGRESS, CANCEL = os.path.join(iso["work"], "progress.txt"), os.path.join(iso["
 RELOAD = os.path.join(iso["prof"], "mvmix.reload")
 iso["put_cfg"]([
     "folder=" + CLIPS, "window=10", "poll=2", "recursive=no", "folder_sync=no",
-    "hide_track_title=yes", "fixed_video_window=yes", "restart_on_stop=yes", "takeover=always",
+    "hide_track_title=yes", "fixed_video_window=yes", "restart_on_stop=yes",
     "target_lufs=-16", ""])
 # служебные файлы теста (наблюдатель, журнал VLC, команды) — рядом с тестовыми
 # Lua-скриптами: при кириллическом E это ASCII-каталог (MV_TEST_DATA)
@@ -347,16 +352,48 @@ try:
             pass
         time.sleep(0.2)
     rep(foreign_played, "6: чужой файл играет")
+    def dur(path):
+        """самая короткая дорожка клипа, секунды (ffprobe): у тестовых фрагментов
+        звук длиннее видео (7 и 6 с), и VLC заканчивает ввод по короткой"""
+        r = subprocess.run([os.path.join(os.path.dirname(vlciso.FFM), "ffprobe.exe"), "-v", "error", "-show_entries",
+                            "stream=duration", "-of", "csv=p=0", path], capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        ds = [float(x) for x in r.stdout.decode("utf-8", "replace").split() if x.strip()]
+        return min(ds) if ds else 0.0
     f_ms = max((float(r[0]) for r in obs_rows() if r[1] == "playing" and "Foreign" in r[2]), default=0.0)
-    t0, resumed = time.time(), False
-    while time.time() - t0 < 40:
-        tick()
-        resumed = any(r[1] == "playing" and "Foreign" not in r[2] and float(r[0]) > f_ms for r in obs_rows())
-        if resumed:
-            break
-        time.sleep(0.3)
-    rep(resumed, "6: после чужого файла автоплейлист снова играет: " + result_state()[1].strip())
+    f_len, f_sec = dur(FOREIGN), max((int(r[3]) for r in playing() if "Foreign" in r[2]), default=0)
+    rep(f_ms > 0 and f_sec >= int(f_len * 0.9e6), "6: чужой файл играет до конца, его не прерывают",
+        "%.1f с из %.1f" % (f_sec / 1e6, f_len))
+    # после чужого файла автоплейлист сам не включается: 9 с (не меньше четырёх
+    # шагов движка) ничего нашего не играет
+    time.sleep(9)
+    rep(f_ms > 0 and not [r for r in obs_rows() if float(r[0]) > f_ms and r[1] == "playing" and "Foreign" not in r[2]],
+        "6: после чужого файла автоплейлист сам не включается")
+    # снова запустить — командой из окна настроек
+    first6 = last_first()
+    open(RELOAD, "wb").write(b"rebuild\r\n")
+    rep(wait_rebuild(first6, 90), "6: команда «пересобрать сейчас» запускает автоплейлист, разметка завершена")
     rep(all(rg_tags(os.path.join(CLIPS, "E%d.mp4" % i)) is not None for i in range(6, 9)), "6: все 3 файла с тегами")
+
+    # ------------------------------------------------ 7) путь к папке в cfg — с прямыми чертами
+    # VLC не строит адрес файла, если в пути есть «/» и кириллица (папка
+    # «Папка клипов»): движок приводит путь к виду Windows сам
+    first7 = last_first()
+    log_before = os.path.getsize(logf) if os.path.exists(logf) else 0
+    cfg_path = os.path.join(iso["prof"], "mvmix.cfg")
+    with open(cfg_path, encoding="utf-8") as fh:
+        cfg_text = fh.read()
+    with open(cfg_path, "w", encoding="utf-8") as fh:
+        fh.write(cfg_text.replace("folder=" + CLIPS, "folder=" + CLIPS.replace("\\", "/")))
+    rep(wait_rebuild(first7, 20), "7: путь к папке с прямыми чертами: смена настроек пересобрала плейлист")
+    rep(wait_total(13, 20), "7: в плейлисте все 13 файлов", "размеры: %s" % playlist_totals())
+    mark7 = max((float(r[0]) for r in obs_rows()), default=0.0)
+    time.sleep(3)
+    rep(bool([r for r in playing() if float(r[0]) > mark7 and "Foreign" not in r[2]]),
+        "7: клипы из папки с таким путём играют")
+    with open(logf, "rb") as fh:
+        fh.seek(log_before)
+        tail = fh.read().decode("utf-8", "replace")
+    rep("should be a string" not in tail, "7: VLC не отверг ни один адрес файла")
 except VlcDied as e:
     rep(False, str(e))
 finally:

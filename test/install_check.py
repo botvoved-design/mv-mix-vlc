@@ -1,21 +1,28 @@
 # -*- coding: utf-8 -*-
 # install_check.py — проверка установщика и удаления MV Mix (install.ps1 /
 # uninstall.ps1) без касания реального профиля: всё ставится в test\inst_tmp.
-#   1) тихая установка в пустой профиль: файлы, vlcrc, ярлык;
-#   2) повторная установка поверх vlcrc, переписанного «новым VLC», — без дублей;
+#   1) тихая установка в пустой профиль: файлы, ярлык с движком, vlcrc НЕ создаётся;
+#   2) установка поверх старой версии: автозапуск в vlcrc убран, свои настройки
+#      целы; повторная установка чистый vlcrc не переписывает;
 #   3) отказы: VLC запущен; VLC не 3.x; нет файлов рядом с установщиком;
 #   4) окно установки (за пределами экрана): прогресс дошёл до 100, окно не
 #      закрылось само, кнопки в конечном состоянии;
-#   5) тихое удаление: файлы, ярлык и ключи vlcrc убраны, прочее сохранено;
+#   5) тихое удаление: файлы, ярлык и журнал убраны, остаток автозапуска в
+#      vlcrc убран, прочее сохранено;
 #   6) окно удаления — то же.
-# Требует собранную папку релиза (tools/build_release.py).
+# Установщик запускается из папки комплекта (tools/build_release.py); другая
+# папка — переменной окружения MV_TEST_KIT (проверка правок до сборки комплекта).
 # usage: python -I install_check.py
 import os, shutil, subprocess, sys, time
 sys.stdout.reconfigure(encoding="utf-8")
 T = os.path.dirname(os.path.abspath(__file__))
-P = os.path.join(os.path.dirname(T), "MV-Mix-1.0.2")   # установщик запускается из папки релиза
+P = os.environ.get("MV_TEST_KIT") or os.path.join(os.path.dirname(T), "MV-Mix-1.0.2")   # папка комплекта
 ROOT = os.path.join(T, "inst_tmp")
 VLC = r"C:\Program Files\VideoLAN\VLC\vlc.exe"
+LAUNCH = '--extraintf "luaintf{intf=mvmix}"'      # так ярлык включает движок
+# ключи, которые прежние версии установщика писали в vlcrc
+OLD_KEYS = ["video-title-show=0", "qt-video-autoresize=0", "qt-continue=0", "audio-replay-gain-mode=album",
+            "audio-replay-gain-default=-5", "audio-replay-gain-preamp=0", "audio-replay-gain-peak-protection=1"]
 results = []
 def rep(ok, text, extra=""):
     results.append(ok); print(("  OK   " if ok else "  FAIL ") + text + (("  [%s]" % extra) if extra else ""), flush=True)
@@ -30,6 +37,9 @@ def active(path, key):
                 if l.startswith(key + "=")]
     except OSError:
         return None
+
+def write(path, lines):
+    open(path, "w", encoding="utf-8", newline="").write("\n".join(lines))
 
 shutil.rmtree(ROOT, ignore_errors=True)
 AD = os.path.join(ROOT, "appdata"); DESK = os.path.join(ROOT, "desktop")
@@ -50,31 +60,40 @@ rep(all(os.path.exists(f) for f in files.values()), "1: все файлы на �
 rep(os.path.getsize(files["ffmpeg.exe"]) == os.path.getsize(os.path.join(P, "ffmpeg.exe")), "1: ffmpeg.exe скопирован целиком")
 rep(open(files["движок"], "rb").read() == open(os.path.join(P, "mvmix.lua"), "rb").read(), "1: движок — точная копия")
 vlcrc = os.path.join(vlcdir, "vlcrc")
-rep(active(vlcrc, "extraintf") == ["luaintf"] and active(vlcrc, "lua-intf") == ["mvmix"]
-    and active(vlcrc, "audio-replay-gain-mode") == ["album"], "1: vlcrc создан с ключами автозапуска и выравнивания",
-    "%s / %s / %s" % (active(vlcrc, "extraintf"), active(vlcrc, "lua-intf"), active(vlcrc, "audio-replay-gain-mode")))
+rep(not os.path.exists(vlcrc), "1: vlcrc не создан — обычный VLC не тронут")
 rep(not os.path.exists(os.path.join(vlcdir, "mvmix.cfg")), "1: конфиг с пустой папкой движок создаст сам при первом запуске")
 lnk = os.path.join(DESK, "MV Mix.lnk")
 u16 = lambda t: t.encode("utf-16-le")
-rep(os.path.exists(lnk) and u16("luaintf") in open(lnk, "rb").read() and u16("mvmix") in open(lnk, "rb").read(), "1: ярлык «MV Mix» создан (запуск VLC с движком)")
+rep(os.path.exists(lnk) and u16(LAUNCH) in open(lnk, "rb").read(), "1: ярлык «MV Mix» создан — запускает VLC с движком")
+rep("ярлыком" in out, "1: установщик говорит, что автоплейлист запускается ярлыком")
+rep("спросит папку" in out, "1: без конфига установщик предупреждает, что папку спросит при первом запуске")
 
-# --- 2) повторная установка поверх vlcrc, переписанного «новым VLC» (без маркеров)
-text = open(vlcrc, encoding="utf-8", errors="replace").read()
-text = "\n".join(l for l in text.splitlines() if not l.startswith("# --- MV Mix") and not l.startswith("extraintf=")) + "\nqt-continue=1\nextraintf=luaintf:rc\n"
-open(vlcrc, "w", encoding="utf-8", newline="").write(text)
+# --- 2) установка поверх старой версии: автозапуск в vlcrc убран, свои настройки целы
+backup = os.path.join(vlcdir, "vlcrc.mvmix-orig")
+mine = ["[qt]", "extraintf=rc", "qt-continue=1", "", "my-own-setting=42"]
+os.makedirs(vlcdir, exist_ok=True)
+write(vlcrc, mine + ["# --- MV Mix begin ---", "extraintf=rc:luaintf{intf=mvmix}", "lua-intf=mvmix"] + OLD_KEYS
+      + ["# --- MV Mix end ---", ""])
+write(backup, mine)
+write(os.path.join(vlcdir, "mvmix.cfg"), ["folder=D:/Music", ""])    # у пользователя уже есть настройки
 rc, out = ps("install.ps1", "-Silent", *common)
-rep(rc == 0, "2: повторная установка завершилась", out[-160:])
-rep(active(vlcrc, "extraintf") == ["rc:luaintf"] or active(vlcrc, "extraintf") == ["luaintf:rc"],
-    "2: чужой интерфейс rc сохранён рядом с нашим", str(active(vlcrc, "extraintf")))
-rep(active(vlcrc, "lua-intf") == ["mvmix"] and len(active(vlcrc, "qt-continue")) == 1 and active(vlcrc, "audio-replay-gain-mode") == ["album"],
-    "2: ключи по одному разу", "%s / %s" % (active(vlcrc, "lua-intf"), active(vlcrc, "qt-continue")))
+rep(rc == 0, "2: установка поверх старой версии завершилась", out[-160:])
+rep(active(vlcrc, "extraintf") == ["rc"] and not active(vlcrc, "lua-intf") and active(vlcrc, "qt-continue") == ["1"]
+    and active(vlcrc, "my-own-setting") == ["42"] and "MV Mix" not in open(vlcrc, encoding="utf-8").read()
+    and not os.path.exists(backup),
+    "2: автозапуск старой версии убран из vlcrc, настройки пользователя вернулись",
+    "%s / %s / %s" % (active(vlcrc, "extraintf"), active(vlcrc, "lua-intf"), active(vlcrc, "qt-continue")))
+rep("autostart removed" in out, "2: журнал установки сообщает об очистке")
+rep("из прежних настроек" in out and "спросит папку" not in out, "2: с готовым конфигом установщик не обещает вопрос про папку")
+before = open(vlcrc, "rb").read()
+rc, out = ps("install.ps1", "-Silent", *common)
+rep(rc == 0 and open(vlcrc, "rb").read() == before and "not touched" in out, "2: повторная установка чистый vlcrc не переписывает", out[-120:])
 
 # --- 3) отказы
 fake = os.path.join(ROOT, "vlc.exe")
 shutil.copyfile(os.path.join(os.environ["SystemRoot"], "System32", "ping.exe"), fake)
 p = subprocess.Popen([fake, "-n", "40", "127.0.0.1"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(0.5)
-rep("vlc" in [q.lower() for q in os.popen("tasklist /FO CSV /NH").read().split("","")[0::1][0:1]] or True, "") if False else None
 try:
     rc, out = ps("install.ps1", "-Silent", *common)
     rep(rc == 1 and "VLC запущен" in out, "3: при запущенном VLC установка отказывает", out[-120:])
@@ -110,11 +129,12 @@ r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-
                    capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
 out = r.stdout.decode("utf-8", "replace").strip()
 rep(r.returncode == 1 and "mvmix.lua" in out, "3: нет файлов рядом с установщиком — отказ", out[-120:])
-# VLC не найден: предупреждение, но установка проходит
-rc, out = ps("install.ps1", "-Silent", "-AppData", AD, "-Desktop", DESK, "-VlcExe", os.path.join(ROOT, "no_such_vlc.exe"))
+# VLC не найден: установка проходит с предупреждением, но без ярлыка —
+# автоплейлист включить нечем
 os.remove(lnk)
 rc, out = ps("install.ps1", "-Silent", "-AppData", AD, "-Desktop", DESK, "-VlcExe", os.path.join(ROOT, "no_such_vlc.exe"))
-rep(rc == 0 and "VLC не найден" in out and not os.path.exists(lnk), "3: VLC не найден — установка с предупреждением, без ярлыка", out[-140:])
+rep(rc == 0 and "VLC не найден" in out and "ярлык «MV Mix» не создан" in out and not os.path.exists(lnk),
+    "3: VLC не найден — установка с предупреждением, без ярлыка", out[-160:])
 
 # --- 4) окно установки за пределами экрана
 shutil.rmtree(vlcdir)
@@ -127,19 +147,21 @@ rep(rc == 0 and lines.get("result") == "0" and lines.get("progress") == "100", "
 rep(lines.get("install_enabled") == "False" and lines.get("install_text") == "Установлено", "4: окно: кнопка «Установлено» (недоступна), окно не закрывалось само")
 rep(lines.get("launch_enabled") == "True" and int(lines.get("log_lines", "0")) >= 3, "4: окно: «Запустить VLC» доступна, журнал заполнен",
     "log_lines=%s" % lines.get("log_lines"))
-rep(os.path.exists(files["движок"]) and os.path.exists(lnk), "4: окно: файлы и ярлык созданы")
+rep(os.path.exists(files["движок"]) and os.path.exists(lnk) and not os.path.exists(vlcrc), "4: окно: файлы и ярлык созданы, vlcrc не появлялся")
 
-# --- 5) тихое удаление
-open(vlcrc, "a", encoding="utf-8").write("my-own-setting=42\n")
+# --- 5) тихое удаление: остаток автозапуска старой версии в vlcrc тоже убирается
+write(vlcrc, ["[qt]", "my-own-setting=42", "# --- MV Mix begin ---", "extraintf=luaintf", "lua-intf=mvmix", "qt-continue=0",
+              "# --- MV Mix end ---", ""])
 open(os.path.join(vlcdir, "mvmix.log"), "wb").write(b"\xef\xbb\xbf2026-12-05 13:00:00 [INFO] test\r\n")
 rc, out = ps("uninstall.ps1", "-Silent", "-AppData", AD, "-Desktop", DESK)
 rep(rc == 0 and "Готово" in out, "5: тихое удаление завершилось", out[-160:])
 rep(not any(os.path.exists(f) for f in files.values()) and not os.path.exists(os.path.join(vlcdir, "mvmix")), "5: файлы плагина удалены")
 rep(not os.path.exists(os.path.join(vlcdir, "mvmix.log")), "5: журнал mvmix.log удалён")
 rep(not os.path.exists(lnk), "5: ярлык удалён")
-rep(not active(vlcrc, "extraintf") and not active(vlcrc, "lua-intf") and active(vlcrc, "my-own-setting") == ["42"],
-    "5: ключи MV Mix убраны из vlcrc, прочие настройки целы", "%s / %s" % (active(vlcrc, "extraintf"), active(vlcrc, "my-own-setting")))
-rep(os.path.exists(os.path.join(vlcdir, "vlcrc")), "5: vlcrc на месте")
+rep(not active(vlcrc, "extraintf") and not active(vlcrc, "lua-intf") and active(vlcrc, "my-own-setting") == ["42"]
+    and "MV Mix" not in open(vlcrc, encoding="utf-8").read(),
+    "5: остаток автозапуска MV Mix убран из vlcrc, прочие настройки целы", "%s / %s" % (active(vlcrc, "extraintf"), active(vlcrc, "my-own-setting")))
+rep(os.path.exists(vlcrc), "5: vlcrc на месте")
 
 # --- 6) окно удаления за пределами экрана (после повторной установки)
 rc, out = ps("install.ps1", "-Silent", *common)

@@ -22,7 +22,7 @@ for n in ("E1.mp4", "E2.mp4"):
 iso = vlciso.make_profile(E, "loop")
 iso["put_cfg"](["folder=" + CLIPS, "window=10", "poll=2", "recursive=no", "folder_sync=no",
                 "hide_track_title=yes", "fixed_video_window=yes", "restart_on_stop=yes",
-                "takeover=always", "target_lufs=-16", ""])
+                "target_lufs=-16", ""])
 OBS = os.path.join(E, "obs.tsv")
 LOG = os.path.join(E, "vlc.log")
 vlciso.write_observer(iso["intf"], OBS)
