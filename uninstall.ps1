@@ -31,15 +31,28 @@ function Invoke-Setup([string]$mode) {
 
 function Invoke-Uninstall([bool]$removeCfg) {
     $vlcDir = Join-Path $env:APPDATA 'vlc'
-    $intf = Join-Path $vlcDir 'lua\intf'; $ext = Join-Path $vlcDir 'lua\extensions'; $tools = Join-Path $vlcDir 'mvmix'
+    $tools = Join-Path $vlcDir 'mvmix'
     Set-Progress 3 'Проверяю...'
     if (Test-VlcRunning) {
         $script:LastError = 'VLC запущен. Закройте его и нажмите «Удалить» ещё раз (VLC перезаписывает свои настройки при выходе).'
         return 1
     }
     Set-Progress 10 'Удаляю файлы плагина...'
-    foreach ($f in (Join-Path $intf 'mvmix.lua'), (Join-Path $ext 'mvmix_ui.lua'), (Join-Path $ext 'mvmix_playlist.lua')) {
+    # в папках самого VLC оставались файлы прежних версий
+    foreach ($f in (Join-Path $vlcDir 'lua\intf\mvmix.lua'), (Join-Path $vlcDir 'lua\extensions\mvmix_ui.lua'),
+                    (Join-Path $vlcDir 'lua\extensions\mvmix_playlist.lua')) {
         if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force; Report ('удалён ' + $f) }
+    }
+    # ссылки на каталог данных MV Mix в общих папках Windows: их создаёт
+    # сценарий запуска, когда в имени папки пользователя есть нелатинские буквы
+    foreach ($root in @($env:PUBLIC, $env:ProgramData)) {
+        if (-not $root) { continue }
+        foreach ($d in @(Get-ChildItem -LiteralPath $root -Directory -Filter 'MV-Mix-data-*' -ErrorAction SilentlyContinue)) {
+            $t = @($d.Target) -join ''
+            if ($t -and $t.StartsWith($tools, [StringComparison]::OrdinalIgnoreCase)) {
+                [IO.Directory]::Delete($d.FullName); Report ('удалена ссылка ' + $d.FullName)
+            }
+        }
     }
     Set-Progress 25 'Удаляю служебные файлы...'
     foreach ($n in 'mvmix.reload', 'mvmix_tag.job', 'mvmix_tag_result.txt', 'mvmix.log', 'mvmix_first.ps1', 'mvmix_first.vbs',
@@ -65,7 +78,7 @@ function Invoke-Uninstall([bool]$removeCfg) {
         foreach ($line in ($r[1] -split "`r?`n")) { if ($line.Trim()) { Report ($line.Trim()) } }
         if ($r[0] -ne 0) { $script:LastError = 'Не удалось вернуть настройки VLC: ' + ($r[1] + ' ' + $r[2]).Trim(); return 1 }
     } else {
-        Report 'mvmix_setup.ps1 не найден рядом — настройки VLC не менялись. В VLC: Инструменты — Настройки — Все — Интерфейсы уберите «luaintf» и «mvmix» вручную.'
+        Report 'mvmix_setup.ps1 не найден рядом — настройки VLC не менялись. Если VLC при обычном запуске сам открывает плейлист MV Mix, уберите «luaintf» и «mvmix»: Инструменты — Настройки — Все — Интерфейсы.'
     }
     Set-Progress 100 'Удаление завершено'
     Report ('Готово. Настройки MV Mix' + $(if ($removeCfg) { ' удалены.' } else { ' (mvmix.cfg) сохранены — при следующей установке папка будет та же.' }))

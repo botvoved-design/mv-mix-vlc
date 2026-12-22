@@ -18,9 +18,11 @@ param(
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}   # читаемый вывод в -Silent
 $Version = '1.0.2'
-# Так ярлык (и кнопка «Запустить VLC») включает движок — независимо от
-# настроек VLC: установщик в vlcrc ничего не пишет, обычный VLC не трогает
-$LaunchArgs = '--extraintf "luaintf{intf=mvmix}"'
+# Ярлык ведёт не на vlc.exe, а на сценарий запуска mvmix_launch.ps1: тот
+# открывает VLC с каталогом данных MV Mix (mvmix\data). Движок и пункт меню
+# «Вид — MV Mix» лежат в этом каталоге, и VLC видит его только при запуске
+# ярлыком — независимо от настроек VLC: установщик в vlcrc ничего не пишет,
+# обычный VLC не трогает
 $Here    = Split-Path -Parent $MyInvocation.MyCommand.Path
 if ($AppData) { $env:APPDATA = $AppData }          # проверки: всё кладём в указанный каталог
 $script:LastError = ''
@@ -71,22 +73,38 @@ function Invoke-Setup([string]$mode) {
     return @($p.ExitCode, $o, $e)
 }
 
-function New-Shortcut([string]$exe, [string]$dir) {
+function New-Shortcut([string]$exe, [string]$launcher, [string]$dir) {
     $sh = New-Object -ComObject WScript.Shell
     $s = $sh.CreateShortcut((Join-Path $dir 'MV Mix.lnk'))
-    $s.TargetPath = $exe
-    $s.Arguments = $LaunchArgs
+    $s.TargetPath = Join-Path $PSHome 'powershell.exe'
+    $s.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $launcher + '" -Vlc "' + $exe + '"'
+    $s.WindowStyle = 7              # свернуто: окно PowerShell закрывается через секунду
     $s.WorkingDirectory = Split-Path -Parent $exe
     $s.IconLocation = $exe + ',0'
     $s.Description = 'VLC с автоплейлистом MV Mix'
     $s.Save()
 }
 
+# Кнопка «Запустить VLC» — тот же сценарий, без окна PowerShell
+function Start-MvMix([string]$exe, [string]$launcher) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = Join-Path $PSHome 'powershell.exe'
+    $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $launcher + '" -Vlc "' + $exe + '"'
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    [void][System.Diagnostics.Process]::Start($psi)
+}
+
 # Установка/удаление. Возвращает 0 (успех) или 1 (ошибка в $script:LastError).
 # Ходы сообщают через Set-Progress / Report (окно или консоль).
 function Invoke-Install([bool]$shortcut) {
+    # Каталог данных MV Mix: движок и окно настроек лежат здесь, а не в
+    # lua\intf и lua\extensions профиля VLC — их видит только VLC, запущенный
+    # ярлыком «MV Mix» (сценарий запуска задаёт VLC_DATA_PATH)
     $vlcDir = Join-Path $env:APPDATA 'vlc'
-    $intf = Join-Path $vlcDir 'lua\intf'; $ext = Join-Path $vlcDir 'lua\extensions'; $tools = Join-Path $vlcDir 'mvmix'
+    $tools = Join-Path $vlcDir 'mvmix'
+    $data = Join-Path $tools 'data'
+    $intf = Join-Path $data 'lua\intf'; $ext = Join-Path $data 'lua\extensions'
+    $launcher = Join-Path $tools 'mvmix_launch.ps1'
     Set-Progress 2 'Ищу VLC...'
     $exe = Find-Vlc
     if ($exe) {
@@ -104,7 +122,7 @@ function Invoke-Install([bool]$shortcut) {
         $script:LastError = 'VLC запущен. Закройте его и нажмите «Установить» ещё раз (VLC перезаписывает свои настройки при выходе).'
         return 1
     }
-    foreach ($f in 'mvmix.lua', 'mvmix_ui.lua', 'mvmix_setup.ps1') {
+    foreach ($f in 'mvmix.lua', 'mvmix_ui.lua', 'mvmix_launch.ps1', 'mvmix_setup.ps1') {
         if (-not (Test-Path -LiteralPath (Join-Path $Here $f))) {
             $script:LastError = 'Не найден ' + $f + ' рядом с установщиком. Распакуйте папку MV Mix целиком.'
             return 1
@@ -112,13 +130,20 @@ function Invoke-Install([bool]$shortcut) {
     }
     Set-Progress 8 'Готовлю каталоги...'
     foreach ($d in $intf, $ext, $tools) { if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null } }
+    # файлы прежних версий из папок самого VLC: с ними обычный VLC показал бы
+    # пункт «Вид — MV Mix» и смог бы запустить движок
+    foreach ($old in (Join-Path $vlcDir 'lua\intf\mvmix.lua'), (Join-Path $vlcDir 'lua\extensions\mvmix_ui.lua'),
+                      (Join-Path $vlcDir 'lua\extensions\mvmix_playlist.lua')) {
+        if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Force; Report ('Убран файл прежней версии: ' + $old) }
+    }
     Set-Progress 14 'Устанавливаю движок...'
     Copy-Item -LiteralPath (Join-Path $Here 'mvmix.lua') -Destination (Join-Path $intf 'mvmix.lua') -Force
     Report ('Движок: ' + (Join-Path $intf 'mvmix.lua'))
     Set-Progress 22 'Устанавливаю окно настроек...'
     Copy-Item -LiteralPath (Join-Path $Here 'mvmix_ui.lua') -Destination (Join-Path $ext 'mvmix_ui.lua') -Force
-    Remove-Item -LiteralPath (Join-Path $ext 'mvmix_playlist.lua') -Force -ErrorAction SilentlyContinue   # устаревший файл 1.0.0
-    Report ('Окно настроек: ' + (Join-Path $ext 'mvmix_ui.lua') + '  (меню VLC: Вид — MV Mix)')
+    Report ('Окно настроек: ' + (Join-Path $ext 'mvmix_ui.lua') + '  (в VLC, запущенном ярлыком: Вид — MV Mix)')
+    Copy-Item -LiteralPath (Join-Path $Here 'mvmix_launch.ps1') -Destination $launcher -Force
+    Report ('Сценарий запуска: ' + $launcher)
     Set-Progress 30 'Инструменты выравнивания громкости...'
     # служебные файлы прежних запусков (итог разметки, задания) — начинаем с чистого листа
     foreach ($n in 'mvmix_tag.job', 'mvmix_tag_result.txt') {
@@ -146,7 +171,7 @@ function Invoke-Install([bool]$shortcut) {
         Set-Progress 90 'Создаю ярлык «MV Mix»...'
         $desk = $Desktop
         if (-not $desk) { $desk = [Environment]::GetFolderPath('Desktop') }
-        New-Shortcut $exe $desk
+        New-Shortcut $exe $launcher $desk
         Report ('Ярлык: ' + (Join-Path $desk 'MV Mix.lnk') + '  (запускает VLC с автоплейлистом)')
     } elseif (-not $exe) {
         Report 'ВНИМАНИЕ: ярлык «MV Mix» не создан — VLC не найден. Установите VLC и запустите install.bat ещё раз.'
@@ -154,20 +179,21 @@ function Invoke-Install([bool]$shortcut) {
         Report 'ВНИМАНИЕ: ярлык «MV Mix» не создан (галочка снята) — включить автоплейлист можно только с ним: запустите install.bat ещё раз.'
     }
     Set-Progress 96 'Проверяю...'
-    foreach ($f in (Join-Path $intf 'mvmix.lua'), (Join-Path $ext 'mvmix_ui.lua'), (Join-Path $tools 'mvmix_tag.ps1')) {
+    foreach ($f in (Join-Path $intf 'mvmix.lua'), (Join-Path $ext 'mvmix_ui.lua'), (Join-Path $tools 'mvmix_tag.ps1'), $launcher) {
         if (-not (Test-Path -LiteralPath $f)) { $script:LastError = 'Файл не на месте: ' + $f; return 1 }
     }
     Set-Progress 100 'Установка завершена'
-    Report 'Готово. Автоплейлист запускается ярлыком «MV Mix»; обычный VLC плагин не трогает.'
+    Report 'Готово. Автоплейлист запускается ярлыком «MV Mix»; обычный VLC плагин не трогает — в нём нет ни движка, ни пункта в меню.'
     if ($exe) {
         if (Test-Path -LiteralPath (Join-Path $vlcDir 'mvmix.cfg')) {
-            Report 'Папка с клипами — из прежних настроек; проверить или сменить: Вид — MV Mix.'
+            Report 'Папка с клипами — из прежних настроек; проверить или сменить: Вид — MV Mix (в VLC, запущенном ярлыком «MV Mix»).'
         } else {
             Report 'При первом запуске ярлыка MV Mix спросит папку с клипами.'
         }
     }
-    Report 'Настройки — в VLC: Вид — MV Mix. Удаление — uninstall.bat.'
+    Report 'Настройки — в окне MV Mix: Вид — MV Mix (только в VLC, запущенном ярлыком). Удаление — uninstall.bat.'
     $script:VlcExeFound = $exe
+    $script:Launcher = $launcher
     return 0
 }
 
@@ -177,6 +203,7 @@ function Invoke-Install([bool]$shortcut) {
 function Set-Progress([double]$pct, [string]$step) { Write-Host ('[' + [int]$pct + '%] ' + $step) }
 function Report([string]$text) { Write-Host ('       ' + $text) }
 $script:VlcExeFound = $null
+$script:Launcher = $null
 
 if ($Silent) {
     $rc = Invoke-Install $true
@@ -261,7 +288,7 @@ $btnInstall.Add_Click({
     }
     $script:Done = $true
 })
-$btnLaunch.Add_Click({ if ($script:VlcExeFound) { Start-Process -FilePath $script:VlcExeFound -ArgumentList $LaunchArgs } })
+$btnLaunch.Add_Click({ if ($script:VlcExeFound -and $script:Launcher) { Start-MvMix $script:VlcExeFound $script:Launcher } })
 $btnClose.Add_Click({ $form.Close() })
 
 if ($SelfTest) {

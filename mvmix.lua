@@ -6,7 +6,9 @@
  Что делает:
    * запускается ярлыком «MV Mix» (VLC с движком): сканирует локальную
      папку с клипами (пусто = спросить диалогом при первом запуске).
-     Обычный VLC плагин не трогает — движок в нём не загружается;
+     Обычный VLC плагин не трогает — движок и пункт «Вид → MV Mix» в нём
+     не загружаются (они лежат в своём каталоге данных, который VLC
+     видит только при запуске ярлыком);
    * строит плейлист в СЛУЧАЙНОМ порядке с правилом:
      один исполнитель — не чаще 1 раза в N файлов подряд
      (N = window, по умолчанию 10);
@@ -37,7 +39,12 @@
 
  Настройки: %APPDATA%\vlc\mvmix.cfg (создаётся автоматически
  при первом запуске со значениями по умолчанию) или в окне
- или в окне «MV Mix — настройки» (меню VLC: Вид → MV Mix).
+ «MV Mix — настройки» (меню VLC: Вид → MV Mix — только в VLC,
+ запущенном ярлыком «MV Mix»).
+
+ Настройки сеанса (без названия трека поверх видео, окно одного размера,
+ выравнивание громкости по тегам) движок задаёт временными переменными
+ VLC — в файл настроек vlcrc ничего не пишется.
 
  Установка/удаление: см. install.bat / uninstall.bat и README.md.
 
@@ -683,7 +690,8 @@ end
 local function default_cfg_text()
     return table.concat({
         "# MV Mix — настройки (кодировка UTF-8)",
-        "# Править можно и здесь, и в окне: Вид → MV Mix",
+        "# Править можно и здесь, и в окне: Вид → MV Mix (окно есть только в VLC,",
+        "# запущенном ярлыком «MV Mix»; в обычном VLC пункта в меню нет).",
         "# Автоплейлист запускается ярлыком «MV Mix»; обычный VLC плагин",
         "# не трогает. Сторонний файл, открытый в окне MV Mix, играет до конца,",
         "# автоплейлист после него не включается: снова запустить — кнопкой",
@@ -850,34 +858,44 @@ local state = {
 -- остаётся, но убираем два самых заметных эффекта: надпись названия
 -- трека поверх видео и скачки размера окна при разном разрешении.
 ----------------------------------------------------------------------
--- Настройка на сеанс MV Mix. Одного vlc.config.set мало: режим ReplayGain
--- звуковому выходу VLC достаётся собственной копией при его создании (а
--- выход появляется раньше движка), а параметр командной строки запуска
--- заслоняет конфигурацию. Поэтому значение пишется во все три места, где
--- оно может храниться: конфигурация VLC, переменная libvlc (если есть) и
--- сам звуковой выход (если уже есть)
-local function session_option(name, value)
-    pcall(vlc.config.set, name, value)
-    local ok, lib = pcall(vlc.object.libvlc)
-    if ok and lib then
-        local has = pcall(vlc.var.get, lib, name)
-        if has then pcall(vlc.var.set, lib, name, value) end
+-- Настройка на сеанс MV Mix — только временными переменными VLC, без записи
+-- в конфигурацию (vlc.config.set): записанное так попадает в vlcrc, если во
+-- время сеанса нажать «Сохранить» в настройках VLC, — и обычный VLC остался
+-- бы с нашими значениями. Переменные живут, пока открыт этот VLC.
+-- Переменная libvlc достаётся всему, что читает настройку позже (видеоокно,
+-- новый звуковой выход); звуковой выход, созданный раньше движка, держит
+-- собственную копию режима ReplayGain — правим и её.
+-- Целочисленную переменную из Lua создать нельзя: выйдет вещественная, а
+-- VLC ждёт целый тип. Единственную такую опцию (qt-continue) передаёт VLC
+-- запускающий сценарий ярлыка (--qt-continue=0)
+local function var_set(obj, name, value, create_missing)
+    local _, cur = pcall(vlc.var.get, obj, name)
+    if cur == nil then
+        if create_missing then pcall(vlc.var.create, obj, name, value) end
+    else
+        pcall(vlc.var.set, obj, name, value)
     end
+end
+
+local function session_option(name, value)
+    local ok, lib = pcall(vlc.object.libvlc)
+    if ok and lib then var_set(lib, name, value, name ~= "qt-continue") end
     local ok_aout, aout = pcall(vlc.object.aout)
-    if ok_aout and aout then pcall(vlc.var.set, aout, name, value) end
+    if ok_aout and aout then var_set(aout, name, value, false) end
 end
 
 local function apply_screen_options()
-    -- внимание к типам: vlc.config.set строгий — булевы опции
-    -- принимают только true/false, целочисленные — числа
+    -- внимание к типам: переменная создаётся того же типа, что значение
+    -- Lua (true/false, строка, число) — булевы опции только true/false
     -- qt-continue: 0=Never, 1=Ask, 2=Always (!). Нам нужен 0 — никогда
-    -- не возобновлять позицию: каждый проход всегда с начала клипа
+    -- не возобновлять позицию: каждый проход всегда с начала клипа.
+    -- Переменную (целого типа) создаёт сценарий ярлыка --qt-continue=0
     session_option("qt-continue", 0)
     if cfg.hide_track_title then
-        -- video-title-* читается при создании видеоокна, поэтому
-        -- применяется с первого же клипа
+        -- video-title-show читается при создании видеоокна, поэтому
+        -- применяется с первого же клипа; при выключенной надписи
+        -- video-title-timeout VLC не смотрит
         session_option("video-title-show", false)
-        session_option("video-title-timeout", 0)
     end
     if cfg.fixed_video_window then
         -- окно не подстраивается под разрешение клипа: картинка
@@ -1684,6 +1702,10 @@ local function self_check()
     local notes = {}
     if not (api_has("io.mkdir") and api_has("io.open")) then
         notes[#notes + 1] = "нет vlc.io — разметка громкости отключена"
+    end
+    if not (api_has("var.get") and api_has("var.set") and api_has("var.create")
+            and api_has("object.libvlc")) then
+        notes[#notes + 1] = "нет vlc.var — настройки экрана и громкости на сеанс не применяются"
     end
     return true, notes
 end

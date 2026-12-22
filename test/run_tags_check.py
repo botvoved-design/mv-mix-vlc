@@ -12,7 +12,10 @@ T = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, T)
 import localcfg
 W = os.path.join(T, "tagtmp2")
-INTF = os.path.join(os.environ["APPDATA"], "vlc", "lua", "intf")
+# тестовый скрипт — во временном каталоге данных (VLC_DATA_PATH): реальный
+# профиль VLC не трогается; путь латиницей: VLC_DATA_PATH кириллицу не читает
+TMPDATA = os.path.join(T, "tagscheck_tmp", "data")
+INTF = os.path.join(TMPDATA, "lua", "intf")
 VLC = r"C:\Program Files\VideoLAN\VLC\vlc.exe"
 FFB = r"D:\ffmpeg-dl\ffmpeg-9.1-essentials_build\bin"
 SRC = os.path.join(localcfg.need("clips"), localcfg.need("src_unit"))   # реальный клип-источник
@@ -59,16 +62,19 @@ open(os.path.join(W, "c.mp4"), "wb").write(data[:mo[0]] + struct.pack(">I4s", 8 
 print("подготовлено: a/b/c/кириллица — фрагменты по 12 с; udta вырезан из c.mp4")
 
 # ---------- 2) Lua-тесты ----------
+shutil.rmtree(os.path.join(T, "tagscheck_tmp"), ignore_errors=True); os.makedirs(INTF)
 probe = os.path.join(INTF, "mvmix_tags.lua")
 open(probe, "w", encoding="utf-8").write(open(os.path.join(T, "check_tags.lua"), encoding="utf-8").read())
 res = os.path.join(T, "tags-result.txt")
 if os.path.exists(res): os.remove(res)
+env = dict(os.environ); env["VLC_DATA_PATH"] = TMPDATA
 p = subprocess.Popen([VLC, "-I", "dummy", "--extraintf", "luaintf{intf=mvmix_tags}",
-                      "--no-audio", "--no-video"], stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)
+                      "--no-audio", "--no-video"], env=env, stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL)
 for _ in range(120):
     if os.path.exists(res): break
     time.sleep(0.25)
-p.kill(); p.wait(timeout=10); os.remove(probe); time.sleep(0.3)
+p.kill(); p.wait(timeout=10); time.sleep(0.3)
+shutil.rmtree(os.path.join(T, "tagscheck_tmp"), ignore_errors=True)
 print("== Lua-тесты ==")
 if os.path.exists(res):
     text = open(res, encoding="utf-8").read()

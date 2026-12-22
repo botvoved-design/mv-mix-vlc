@@ -118,8 +118,13 @@ pcall(vlc.io.unlink, base .. "\\mvmix"); pcall(vlc.io.unlink, base)
 
 w("== Диагностика (остаток автозапуска, версии, инструменты) ==")
 local H = [[D:\Coding\PlayListVLS\test\uitmp_health]]
-pcall(vlc.io.mkdir, H, "0755"); pcall(vlc.io.mkdir, H .. "\\lua", "0755"); pcall(vlc.io.mkdir, H .. "\\lua\\intf", "0755")
-pcall(vlc.io.mkdir, H .. "\\mvmix", "0755")
+-- движок и окно настроек лежат в каталоге данных MV Mix (mvmix\data),
+-- рядом — инструменты и сценарий запуска; в H\lua — файлы прежних версий
+local D = H .. "\\mvmix\\data"
+local ENG = D .. "\\lua\\intf\\mvmix.lua"
+for _, d in ipairs({ H, H .. "\\lua", H .. "\\lua\\intf", H .. "\\lua\\extensions", H .. "\\mvmix", D, D .. "\\lua", D .. "\\lua\\intf" }) do
+    pcall(vlc.io.mkdir, d, "0755")
+end
 -- vlcrc, который установщик не трогает: только закомментированные умолчания VLC
 UI.write_text(H .. "\\vlcrc", "#extraintf=\n#lua-intf=\n#audio-replay-gain-mode=none\n")
 local s1 = UI.vlcrc_settings(H, { "extraintf", "lua-intf" })
@@ -142,6 +147,8 @@ check("vlcrc без автозапуска — без замечаний про 
     not hp1:find("автозапуск", 1, true) and not hp1:find("выравнивание громкости выключено", 1, true), hp1)
 check("нет движка — замечание", hp1:find("движок MV Mix не найден", 1, true) ~= nil, hp1)
 check("нет инструментов — замечание", hp1:find("разметка громкости недоступна", 1, true) ~= nil, hp1)
+check("нет сценария запуска — замечание",
+    hp1:find("не найден сценарий запуска", 1, true) ~= nil and hp1:find("mvmix_launch.ps1", 1, true) ~= nil, hp1)
 -- в vlcrc остался автозапуск от старой версии установщика
 UI.write_text(H .. "\\vlcrc", "extraintf=luaintf\nlua-intf=mvmix\n")
 local hp1b = table.concat(UI.health_problems(H), "|")
@@ -153,13 +160,27 @@ check("остаток в форме luaintf{intf=mvmix} — тоже замеч�
 UI.write_text(H .. "\\vlcrc", "extraintf=rc\nlua-intf=other\n")
 check("свои интерфейс и скрипт пользователя замечанием не считаются",
     not table.concat(UI.health_problems(H), "|"):find("автозапуск", 1, true))
-UI.write_text(H .. "\\lua\\intf\\mvmix.lua", "--[[\n MV Mix\n Версия 1.0.1\n]]\n")
+UI.write_text(ENG, "--[[\n MV Mix\n Версия 1.0.1\n]]\n")
 local hp2 = table.concat(UI.health_problems(H), "|")
 check("движок другой версии — замечание", hp2:find("версии 1.0.1", 1, true) ~= nil, hp2)
-UI.write_text(H .. "\\lua\\intf\\mvmix.lua", "--[[\n MV Mix\n Версия 1.0.2\n]]\n")
+UI.write_text(ENG, "--[[\n MV Mix\n Версия 1.0.2\n]]\n")
 UI.write_text(H .. "\\mvmix\\ffmpeg.exe", "x"); UI.write_text(H .. "\\mvmix\\mvmix_tag.ps1", "x")
 UI.write_text(H .. "\\vlcrc", "#extraintf=\n")
+local hp_nolaunch = table.concat(UI.health_problems(H), "|")
+check("движок и инструменты на месте, сценария запуска нет — только это замечание",
+    #UI.health_problems(H) == 1 and hp_nolaunch:find("не найден сценарий запуска", 1, true) ~= nil, hp_nolaunch)
+UI.write_text(H .. "\\mvmix\\mvmix_launch.ps1", "# сценарий запуска\n")
 check("всё на месте, в vlcrc автозапуска нет — замечаний нет", #UI.health_problems(H) == 0, table.concat(UI.health_problems(H), "|"))
+-- файлы прежних версий в папках самого VLC: обычный VLC покажет пункт «Вид → MV Mix»
+UI.write_text(H .. "\\lua\\extensions\\mvmix_ui.lua", "--[[ MV Mix Версия 1.0.2 ]]\n")
+local hp_old = table.concat(UI.health_problems(H), "|")
+check("окно настроек в старом месте (lua\\extensions) — замечание с подсказкой переустановить",
+    hp_old:find("остались файлы MV Mix прежней версии", 1, true) ~= nil and hp_old:find("lua\\extensions\\mvmix_ui.lua", 1, true) ~= nil
+    and hp_old:find("install.bat", 1, true) ~= nil, hp_old)
+UI.write_text(H .. "\\lua\\intf\\mvmix.lua", "--[[ MV Mix Версия 1.0.2 ]]\n")
+check("движок в старом месте (lua\\intf) — оба файла перечислены",
+    table.concat(UI.health_problems(H), "|"):find("lua\\intf\\mvmix.lua, lua\\extensions\\mvmix_ui.lua", 1, true) ~= nil)
+os.remove(H .. "\\lua\\intf\\mvmix.lua"); os.remove(H .. "\\lua\\extensions\\mvmix_ui.lua")
 check("условие версии VLC: 3.0.24 и 3.1.0 — да, 3.0.23 и 4.0.0 — нет",
     UI.vlc_version_supported("3.0.24 Vetinari") and UI.vlc_version_supported("3.1.0 Vetinari")
     and not UI.vlc_version_supported("3.0.23 Vetinari") and not UI.vlc_version_supported("4.0.0"))
@@ -172,10 +193,13 @@ check("журнал: строки добавляются с датой и уро
     l_ok1 and l_ok2 and l_txt:sub(1, 3) == "\239\187\191" and l_txt:find("\r\n%d%d%d%d%-%d%d%-%d%d %d%d:%d%d:%d%d %[WARN%] строка 2\r\n$") ~= nil,
     (l_txt:gsub("\r\n", " | ")))
 pcall(vlc.io.unlink, H .. "\\mvmix.log")
-for _, n in ipairs({ "\\mvmix\\ffmpeg.exe", "\\mvmix\\mvmix_tag.ps1", "\\vlcrc", "\\lua\\intf\\mvmix.lua" }) do
+for _, n in ipairs({ "\\mvmix\\ffmpeg.exe", "\\mvmix\\mvmix_tag.ps1", "\\mvmix\\mvmix_launch.ps1", "\\vlcrc",
+                     "\\mvmix\\data\\lua\\intf\\mvmix.lua" }) do
     pcall(vlc.io.unlink, H .. n)
 end
-for _, n in ipairs({ "\\mvmix", "\\lua\\intf", "\\lua" }) do pcall(vlc.io.unlink, H .. n) end
+for _, n in ipairs({ "\\mvmix\\data\\lua\\intf", "\\mvmix\\data\\lua", "\\mvmix\\data", "\\mvmix", "\\lua\\intf", "\\lua\\extensions", "\\lua" }) do
+    pcall(vlc.io.unlink, H .. n)
+end
 pcall(vlc.io.unlink, H)
 local real = UI.tagging_tools_problem()
 check("в профиле VLC инструменты установлены", real == nil, real)

@@ -3,7 +3,7 @@
  MV Mix — окно настроек (расширение VLC: пункт «MV Mix» в меню «Вид»)
  Версия 1.0.2
 ================================================================
- Фоновый движок — скрипт mvmix.lua (lua\intf): строит плейлист,
+ Фоновый движок — скрипт mvmix.lua (mvmix\data\lua\intf): строит плейлист,
  следит за концом прохода и при каждой сборке/пересборке размечает
  файлы с пустыми метаданными громкости. Это окно лишь читает и
  записывает %APPDATA%\vlc\mvmix.cfg и оставляет движку команду
@@ -11,10 +11,12 @@
  секунд, перезапускать VLC не нужно.
 
  Здесь же — простая диагностика: не остался ли в настройках VLC автозапуск
- от старой версии, на месте ли движок и инструменты разметки (пригодится
- после обновления VLC, если оно сбросит настройки).
+ от старой версии, на месте ли движок, сценарий запуска и инструменты
+ разметки (пригодится после обновления VLC, если оно сбросит настройки).
 
- Автоплейлист запускается ярлыком «MV Mix»; обычный VLC это окно не трогает.
+ Автоплейлист запускается ярлыком «MV Mix»; обычный VLC это окно не трогает
+ и даже не показывает: само окно и движок лежат в каталоге данных
+ MV Mix (mvmix\data), который VLC видит только при запуске ярлыком.
 
  Рассчитан на VLC 3.0.24 или новее (в рамках 3.x), Windows 10/11.
 ================================================================
@@ -28,7 +30,9 @@ local M = {}
 local VERSION     = "1.0.2"
 local CFG_NAME    = "mvmix.cfg"
 local RELOAD_NAME = "mvmix.reload"     -- команда движку: пересобрать плейлист
-local TOOL_SUBDIR = "mvmix"            -- %APPDATA%\vlc\mvmix\ (ffmpeg.exe, mvmix_tag.ps1)
+local TOOL_SUBDIR = "mvmix"            -- %APPDATA%\vlc\mvmix\ (ffmpeg.exe, mvmix_tag.ps1, mvmix_launch.ps1, data\)
+local DATA_SUBDIR  = "data"            -- %APPDATA%\vlc\mvmix\data\ — движок и это окно (видит только VLC, запущенный ярлыком)
+local LAUNCHER_NAME = "mvmix_launch.ps1"   -- сценарий, на который ведёт ярлык «MV Mix»
 local RESULT_NAME = "mvmix_tag_result.txt"
 
 local DEFAULTS = {
@@ -104,7 +108,8 @@ M.parse_cfg = parse_cfg
 -- обоих текстов проверяет test\check_tags.lua.
 local CFG_HEAD = {
     "# MV Mix — настройки (кодировка UTF-8)",
-    "# Править можно и здесь, и в окне: Вид → MV Mix",
+    "# Править можно и здесь, и в окне: Вид → MV Mix (окно есть только в VLC,",
+    "# запущенном ярлыком «MV Mix»; в обычном VLC пункта в меню нет).",
     "# Автоплейлист запускается ярлыком «MV Mix»; обычный VLC плагин",
     "# не трогает. Сторонний файл, открытый в окне MV Mix, играет до конца,",
     "# автоплейлист после него не включается: снова запустить — кнопкой",
@@ -300,7 +305,7 @@ M.last_tag_result = last_tag_result
 -- Возвращает список замечаний (пустой = всё в порядке).
 ----------------------------------------------------------------------
 local function engine_version(dir)
-    local text = read_text(dir .. "\\lua\\intf\\mvmix.lua")
+    local text = read_text(dir .. "\\" .. TOOL_SUBDIR .. "\\" .. DATA_SUBDIR .. "\\lua\\intf\\mvmix.lua")
     return text and (text:match("Версия (%d+%.%d+%.%d+)")) or nil
 end
 M.engine_version = engine_version
@@ -379,9 +384,27 @@ local function health_problems(base)
     end
     local ev = engine_version(base)
     if not ev then
-        problems[#problems + 1] = "движок MV Mix не найден в профиле VLC"
+        problems[#problems + 1] = "движок MV Mix не найден в профиле VLC (" .. base .. "\\" .. TOOL_SUBDIR
+            .. "\\" .. DATA_SUBDIR .. ") — запустите install.bat из папки MV Mix"
     elseif ev ~= VERSION then
         problems[#problems + 1] = string.format("движок в профиле версии %s, окно настроек — %s", ev, VERSION)
+    end
+    -- Ярлык «MV Mix» ведёт на сценарий запуска: без него VLC не увидит ни движок,
+    -- ни это окно
+    if not file_exists(base .. "\\" .. TOOL_SUBDIR .. "\\" .. LAUNCHER_NAME) then
+        problems[#problems + 1] = "не найден сценарий запуска " .. base .. "\\" .. TOOL_SUBDIR .. "\\" .. LAUNCHER_NAME
+            .. " — ярлык «MV Mix» не запустит плейлист (запустите install.bat из папки MV Mix)"
+    end
+    -- Файлы прежних версий, лежавшие в папках самого VLC: с ними обычный VLC
+    -- показывает пункт «Вид → MV Mix» и может запустить движок
+    local old = { "lua\\intf\\mvmix.lua", "lua\\extensions\\mvmix_ui.lua" }
+    local left = {}
+    for _, rel in ipairs(old) do
+        if file_exists(base .. "\\" .. rel) then left[#left + 1] = rel end
+    end
+    if #left > 0 then
+        problems[#problems + 1] = "в папке VLC остались файлы MV Mix прежней версии (" .. table.concat(left, ", ")
+            .. ") — обычный VLC покажет пункт «Вид → MV Mix»; запустите install.bat из папки MV Mix"
     end
     local tp = tagging_tools_problem(base)
     if tp then

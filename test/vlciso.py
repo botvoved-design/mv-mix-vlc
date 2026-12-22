@@ -73,7 +73,10 @@ def make_profile(root, tag):
 
 def launch(args, env, **kw):
     """Запуск VLC теста: движок — ТОЛЬКО тестовая копия (luaintf из командной
-    строки полностью заменяет настроенный в vlcrc), stdout/stderr — в никуда"""
+    строки полностью заменяет настроенный в vlcrc), stdout/stderr — в никуда.
+    --qt-continue=0 передаёт и сценарий ярлыка (mvmix_launch.ps1): целую
+    переменную из Lua создать нельзя"""
+    args = ["--qt-continue=0", *args]
     if not any(a.startswith("--extraintf") for a in args):
         args = ["--extraintf=", *args]        # не грузить реально установленный движок
     return subprocess.Popen([VLC, *args], env=env, stdin=subprocess.DEVNULL,
@@ -128,3 +131,82 @@ def stop_workers(env, marker):
                     "$_.CommandLine -like '*" + marker.replace("'", "''") + "*mvmix_tag.ps1*' } | "
                     "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"],
                    capture_output=True, env=env)
+
+def kit_dir():
+    r"""папка комплекта для проверок установщика и сценария запуска:
+    MV_TEST_KIT (черновой комплект test\kit_tmp — см. mk_kit_tmp.py), иначе
+    собранный MV-Mix-1.0.2"""
+    return os.environ.get("MV_TEST_KIT") or os.path.join(PROJECT, "MV-Mix-1.0.2")
+
+# Подставной vlc.exe для проверки сценария запуска (mvmix_launch.ps1):
+# записывает полученную переменную окружения и аргументы в stub_out.txt рядом
+# с собой. Настоящий VLC запускает ТОЛЬКО при обеих переменных: MV_STUB_REAL
+# (путь настоящего vlc.exe) и MV_STUB_INTF (имя тестового скрипта) — и с СВОИМ
+# параметром --extraintf luaintf{intf=<имя>}, а не с аргументами сценария:
+# VLC ищет скрипты сначала в lua\intf профиля, и с именем mvmix загрузился бы
+# реально установленный движок (он размечает настоящие клипы). Так проверяется
+# цепочка сценарий → окружение → VLC → скрипт из каталога данных, без окна и
+# звука (interface dummy). PID запущенного VLC — в child.pid, журнал VLC — в
+# chain.log, stub_done.txt появляется, когда VLC закрылся
+CSC = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Microsoft.NET",
+                   "Framework64", "v4.0.30319", "csc.exe")
+STUB_CS = r'''
+using System; using System.Diagnostics; using System.IO; using System.Reflection;
+[assembly: AssemblyVersion("3.0.24.0")]
+[assembly: AssemblyFileVersion("3.0.24.0")]
+static class P {
+  static int Main(string[] a) {
+    string dir = AppDomain.CurrentDomain.BaseDirectory;
+    File.WriteAllLines(Path.Combine(dir, "stub_out.txt"), new[] {
+      "VLC_DATA_PATH=" + Environment.GetEnvironmentVariable("VLC_DATA_PATH"),
+      "ARGS=" + string.Join("|", a) });
+    string real = Environment.GetEnvironmentVariable("MV_STUB_REAL");
+    string intf = Environment.GetEnvironmentVariable("MV_STUB_INTF");
+    if (string.IsNullOrEmpty(real) || string.IsNullOrEmpty(intf)) { File.WriteAllText(Path.Combine(dir, "stub_done.txt"), "ok"); return 0; }
+    ProcessStartInfo psi = new ProcessStartInfo(real);
+    psi.Arguments = "-I dummy --no-video --aout=dummy --no-loop --verbose=2 --file-logging --logfile=\""
+        + Path.Combine(dir, "chain.log") + "\" --qt-continue=0 --extraintf luaintf{intf=" + intf + "}";
+    psi.UseShellExecute = false; psi.CreateNoWindow = true;
+    Process p = Process.Start(psi);
+    File.WriteAllText(Path.Combine(dir, "child.pid"), p.Id.ToString());
+    p.WaitForExit();
+    File.WriteAllText(Path.Combine(dir, "stub_done.txt"), "ok");
+    return 0;
+  }
+}
+'''
+
+def build_stub(name="vlc"):
+    r"""собирает подставной vlc.exe в test\stub_tmp\<name>; возвращает его каталог"""
+    assert os.path.exists(CSC), "нет csc.exe: " + CSC
+    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stub_tmp", name)
+    shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+    src = os.path.join(d, "stub.cs")
+    with open(src, "w") as f: f.write(STUB_CS)
+    r = subprocess.run([CSC, "-nologo", "-target:winexe", "-out:" + os.path.join(d, "vlc.exe"), src],
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
+    assert r.returncode == 0 and os.path.exists(os.path.join(d, "vlc.exe")), (r.stdout + r.stderr).decode("utf-8", "replace")
+    return d
+
+def stub_values(d):
+    """что подставной vlc.exe получил: словарь из stub_out.txt (пустой, если файла нет)"""
+    out = {}
+    p = os.path.join(d, "stub_out.txt")
+    if os.path.exists(p):
+        for line in open(p, encoding="utf-8", errors="replace").read().splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1); out[k] = v
+    return out
+
+def read_text(path):
+    return open(path, encoding="utf-8", errors="replace").read() if os.path.exists(path) else ""
+
+def kill_pid(pid):
+    """снять СВОЙ процесс по PID (не по имени!)"""
+    subprocess.run(["taskkill", "/PID", str(int(pid)), "/F"], capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+
+def run_ps(script, *args, env=None, timeout=300):
+    """powershell -NoProfile -ExecutionPolicy Bypass -File <script> <args>: (код, вывод)"""
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, *args],
+                       capture_output=True, stdin=subprocess.DEVNULL, env=env, timeout=timeout)
+    return r.returncode, (r.stdout.decode("utf-8", "replace") + r.stderr.decode("utf-8", "replace")).strip()
