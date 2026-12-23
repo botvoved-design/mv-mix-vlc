@@ -77,6 +77,7 @@ files = {
     "окно настроек": os.path.join(data, "lua", "extensions", "mvmix_ui.lua"),
     "сценарий запуска": launcher,
     "рабочий процесс": os.path.join(vlcdir, "mvmix", "mvmix_tag.ps1"),
+    "переконтейнеривание": os.path.join(vlcdir, "mvmix", "mvmix_remux.ps1"),
     "ffmpeg.exe": os.path.join(vlcdir, "mvmix", "ffmpeg.exe"),
 }
 rep(all(os.path.exists(f) for f in files.values()), "1: все файлы на месте", [k for k, f in files.items() if not os.path.exists(f)])
@@ -170,7 +171,7 @@ out = r.stdout.decode("utf-8", "replace").strip()
 rep(r.returncode == 1 and "mvmix.lua" in out, "3: нет файлов рядом с установщиком — отказ", out[-120:])
 # одного сценария запуска нет: отказ с его именем
 shutil.rmtree(lone); os.makedirs(os.path.join(lone, "licenses"))
-for n in ("install.ps1", "mvmix.lua", "mvmix_ui.lua", "mvmix_tag.ps1", "mvmix_setup.ps1", "uninstall.ps1", "install.bat", "uninstall.bat"):
+for n in ("install.ps1", "mvmix.lua", "mvmix_ui.lua", "mvmix_tag.ps1", "mvmix_remux.ps1", "mvmix_setup.ps1", "uninstall.ps1", "install.bat", "uninstall.bat"):
     shutil.copyfile(os.path.join(P, n), os.path.join(lone, n))
 rc, out = vlciso.run_ps(os.path.join(lone, "install.ps1"), "-Silent", *common)
 rep(rc == 1 and "mvmix_launch.ps1" in out, "3: нет сценария запуска рядом с установщиком — отказ", out[-140:])

@@ -198,6 +198,22 @@ check("MP4/M4V/MOV размечаются", MM.taggable([[D:\Clips\a.mp4]]) and 
 check("прочие — нет", not MM.taggable([[D:\Clips\a.mkv]]) and not MM.taggable([[D:\Clips\a.avi]]) and not MM.taggable([[D:\Clips\noext]]) and not MM.taggable(""))
 check("ffmpeg.exe найден в профиле", MM.ffmpeg_path() ~= nil, MM.ffmpeg_path())
 
+w("== MPEG-TS под видом MP4 (is_mpeg_ts) ==")
+-- транспортный поток узнаётся по байту синхронизации 0x47 в начале каждого
+-- из первых трёх 188-байтовых пакетов
+local G, pkt = string.char(0x47), string.rep("x", 187)
+local function mk(path, data) local f = io.open(path, "wb") f:write(data) f:close() return path end
+local TSF = mk(T .. "ts_probe.mp4", G .. pkt .. G .. pkt .. G .. pkt .. string.rep("y", 300))
+check("три пакета с 0x47 — транспортный поток", MM.is_mpeg_ts(TSF) == true)
+check("настоящий MP4 — нет", MM.is_mpeg_ts(A) == false and MM.is_mpeg_ts(C) == false)
+check("нет 0x47 в третьем пакете — нет", MM.is_mpeg_ts(mk(T .. "ts_probe2.mp4", G .. pkt .. G .. pkt .. "z" .. pkt .. string.rep("y", 300))) == false)
+check("короче трёх пакетов — нет", MM.is_mpeg_ts(mk(T .. "ts_probe3.mp4", G .. pkt .. G .. pkt .. "y")) == false)
+check("файла нет — нет", MM.is_mpeg_ts(T .. "нет такого.mp4") == false)
+check("папка оригиналов называется строкой", type(MM.originals_dir_name()) == "string", MM.originals_dir_name())
+-- пробные файлы убрать: в test\tagtmp2 окно настроек (ui_check.lua) ждёт ровно 4 видео
+for _, n in ipairs({ "ts_probe.mp4", "ts_probe2.mp4", "ts_probe3.mp4" }) do os.remove(T .. n) end
+check("пробные файлы убраны", MM.is_mpeg_ts(TSF) == false)
+
 w("== Целостность структуры (child_boxes на реальном moov) ==")
 local rb = top_boxes(now)
 local rmoov = rb[#rb]

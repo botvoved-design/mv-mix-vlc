@@ -2,7 +2,7 @@
 # Скопируйте этот файл в test\local_paths.txt и впишите свои значения:
 # local_paths.txt в репозиторий не входит (.gitignore).
 #
-#   clips    — папка с клипами (для e2e_loudness.py и worker_e2e.py)
+#   clips    — папка с клипами (для e2e_loudness.py и e2e_tagging.py)
 #   quiet    — самый тихий клип папки      (e2e_loudness.py)
 #   loud     — самый громкий клип папки    (e2e_loudness.py)
 #   src_unit — клип-источник фрагментов    (run_tags_check.py, rg_tag_test.py)

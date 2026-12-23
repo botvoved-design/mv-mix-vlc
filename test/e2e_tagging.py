@@ -15,7 +15,10 @@
 #      пересборке;
 #   6) во время разметки в VLC открыт чужой файл: разметка останавливается,
 #      файл играет до конца, автоплейлист после него сам не включается —
-#      команда из окна запускает его, недоразмечанное доразмечается.
+#      команда из окна запускает его, недоразмечанное доразмечается;
+#   8) транспортный поток MPEG-TS под именем .mp4: при пересборке
+#      переконтейнируется в настоящий MP4 (оригинал — в папку
+#      <папка клипов>_TS_оригиналы) и размечается; негодный файл не тронут.
 # VLC: --no-video (с фиктивным видеовыходом и аппаратным D3D11-декодером
 # падает сам VLC 3.0.24), --aout=dummy (реальное время, без звука).
 # usage: python -I e2e_tagging.py
@@ -394,6 +397,68 @@ try:
         fh.seek(log_before)
         tail = fh.read().decode("utf-8", "replace")
     rep("should be a string" not in tail, "7: VLC не отверг ни один адрес файла")
+
+    # ------------------------------------------------ 8) MPEG-TS под видом MP4
+    # транспортный поток с именем .mp4: при пересборке переконтейнируется в
+    # настоящий MP4 (оригинал — байт-в-байт в папку <папка клипов>_TS_оригиналы),
+    # затем размечается как обычный клип; негодный файл остаётся нетронутым
+    ORIGS = CLIPS + "_TS_оригиналы"
+    TSNAME = "TS Clip [тест].mp4"
+    ts_src = os.path.join(SRC, "ts_src.mp4")
+    # эталонный транспортный поток — из тестовой картинки и тона: фрагмент
+    # реального клипа может быть нарезан не с ключевого кадра, такой поток
+    # ffmpeg читает с ошибками, и сценарий его справедливо отклоняет
+    r = run([FFM, "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x120:rate=25", "-f", "lavfi",
+             "-i", "sine=frequency=440:sample_rate=44100", "-t", "6", "-c:v", "libx264", "-preset", "ultrafast",
+             "-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2", "-f", "mpegts", ts_src])
+    assert r.returncode == 0 and not r.stderr.strip(), r.stderr.decode("utf-8", "replace")[-300:]
+    ts_bytes = open(ts_src, "rb").read()
+
+    def wait_new_result(want, prev_mt, timeout):
+        """новая запись в файле результата (mtime изменился) с текстом want"""
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            tick()
+            mt, text = result_state()
+            if mt != prev_mt and want in text:
+                return mt
+            time.sleep(0.25)
+        return None
+
+    shutil.copyfile(ts_src, os.path.join(CLIPS, TSNAME))
+    open(RELOAD, "wb").write(b"rebuild\r\n")
+    mt8 = wait_new_result("завершено: размечено 1, ошибок 0 (из 1)", result_state()[0], 90)
+    rep(mt8 is not None, "8: MPEG-TS под видом MP4 переконтейнирован и размечен при пересборке",
+        result_state()[1].strip())
+    m8, m_src = measure(os.path.join(CLIPS, TSNAME)), measure(ts_src)
+    ok, tg = tag_ok(TSNAME, round(-16 - m8[0], 2), round(10 ** ((m8[1] + 1) / 20), 6))
+    rep(ok, f"8: теги результата = независимому замеру: gain={tg and tg[0]}, peak={tg and tg[1]}")
+    rep(abs(m_src[0] - m8[0]) < 0.5, "8: переконтейнированный клип звучит как исходник (громкость %.2f против %.2f LUFS)"
+        % (m_src[0], m8[0]))
+    keep = os.path.join(ORIGS, TSNAME)
+    rep(os.path.exists(keep) and open(keep, "rb").read() == ts_bytes, "8: оригинал байт-в-байт в папке _TS_оригиналы")
+    rep(not any(n.endswith(".mvmix.part") for n in os.listdir(CLIPS)), "8: временного .part не осталось")
+    with open(os.path.join(iso["prof"], "mvmix.log"), "rb") as fh:
+        log8 = fh.read().decode("utf-8-sig", errors="replace")
+    rep(("переконтейнирован MPEG-TS → MP4: TS Clip [тест] — оригинал: " + keep) in log8,
+        "8: журнал: строка о переконтейнировании с путём оригинала")
+    rep(("переконтейнируются в MP4: 1 файл(ов), оригиналы — в " + ORIGS) in log8,
+        "8: журнал: до начала названа папка оригиналов")
+    rep("размечен: TS Clip [тест] — " in log8, "8: журнал: «размечен» по переконтейнированному клипу")
+    rep(wait_total(14, 30), "8: в плейлисте 14 файлов", "размеры: %s" % playlist_totals())
+
+    BADTS = "Bad TS.mp4"                    # байты синхронизации есть, потока нет
+    bad = bytearray(b"\x47" + os.urandom(60000))
+    bad[188] = bad[376] = 0x47
+    open(os.path.join(CLIPS, BADTS), "wb").write(bad)
+    open(RELOAD, "wb").write(b"rebuild\r\n")
+    mt9 = wait_new_result("ошибок 1 (из 1)", mt8, 90)
+    rep(mt9 is not None, "8: негодный файл — ошибка разметки: " + result_state()[1].strip())
+    rep(open(os.path.join(CLIPS, BADTS), "rb").read() == bytes(bad), "8: негодный файл остался байт-в-байт")
+    with open(os.path.join(iso["prof"], "mvmix.log"), "rb") as fh:
+        log9 = fh.read().decode("utf-8-sig", errors="replace")
+    rep(any("разметка: Bad TS — переконтейнирование MPEG-TS не удалось: " in ln and "[WARN] " in ln
+            for ln in log9.splitlines()), "8: журнал: причина по негодному файлу")
 except VlcDied as e:
     rep(False, str(e))
 finally:

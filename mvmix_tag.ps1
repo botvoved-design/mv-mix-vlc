@@ -5,10 +5,16 @@
 # engine waits for the worker, then builds the playlist.
 # Talks to the engine through files only:
 #   MVMIX_ARG            work directory relative to %APPDATA%\vlc (ASCII)
-#   <work>\mN.txt        job: UTF-8 (BOM) file with the clip path
+#   <work>\mN.txt        job: UTF-8 (BOM) file with the clip path. An MPEG-TS
+#                        stream under an .mp4 name also has "remux" on line 2
+#                        and the clips folder on line 3: it is remuxed to a
+#                        real MP4 first (mvmix_remux.ps1, a separate process),
+#                        then measured like any other clip
 #   <work>\mN.run        created by the worker when ffmpeg starts
 #   <work>\mN.err        ffmpeg stderr with the loudnorm JSON  [worker]
 #   <work>\mN.done       ffmpeg exit code ("0" = ok)           [worker]
+#                        997 = remux failed, the reason is in .err
+#   <work>\mN.rmx        remux done: the new path of the original [worker]
 #   <work>\progress.txt  "done TAB total TAB failed TAB current" (engine)
 #   <work>\cancel.txt    created when the user presses the button
 #   <work>\finished.txt  created by the engine: close and exit
@@ -21,6 +27,7 @@ $vlcDir = Join-Path $env:APPDATA 'vlc'
 $work = Join-Path $vlcDir 'mvmix_work'
 if ($env:MVMIX_ARG) { $work = Join-Path $vlcDir $env:MVMIX_ARG }
 $ffmpeg = Join-Path $vlcDir 'mvmix\ffmpeg.exe'
+$remuxps = Join-Path $vlcDir 'mvmix\mvmix_remux.ps1'
 $prog = Join-Path $work 'progress.txt'
 $cancelf = Join-Path $work 'cancel.txt'
 $finf = Join-Path $work 'finished.txt'
@@ -92,6 +99,30 @@ while ($true) {
     foreach ($id in @($running.Keys)) {
         $r = $running[$id]
         if ($r.proc.HasExited) {
+            if ($r.remux) {
+                # remux finished; on success the measurement starts on a later pass
+                $infof = Join-Path $work ($id + '.rmxinfo')
+                $note = ''
+                if (Test-Path -LiteralPath $infof) {
+                    $note = [IO.File]::ReadAllText($infof, [Text.Encoding]::UTF8).Trim()
+                }
+                if ($r.proc.ExitCode -eq 0 -and $note) {
+                    [IO.File]::WriteAllText((Join-Path $work ($id + '.rmx')), $note, $utf8)
+                } else {
+                    if (-not $note) {
+                        $errText = ''
+                        try { $errText = $r.task.Result } catch {}
+                        $note = 'сбой сценария переконтейнирования (код ' + $r.proc.ExitCode + ') ' +
+                            $errText.Trim()
+                    }
+                    [IO.File]::WriteAllText((Join-Path $work ($id + '.err')), $note, $utf8)
+                    [IO.File]::WriteAllText((Join-Path $work ($id + '.done')), '997')
+                }
+                try { Remove-Item -LiteralPath $infof -Force } catch {}
+                try { $r.proc.Dispose() } catch {}
+                $running.Remove($id)
+                continue
+            }
             $text = ''
             try { $text = $r.task.Result } catch {}
             [IO.File]::WriteAllText((Join-Path $work ($id + '.err')), $text, $utf8)
@@ -108,8 +139,44 @@ while ($true) {
         if ($running.ContainsKey($id)) { continue }
         $donef = Join-Path $work ($id + '.done')
         if (Test-Path -LiteralPath $donef) { continue }
-        $path = [IO.File]::ReadAllText((Join-Path $work ($id + '.txt'))).Trim([char]0xFEFF).Trim()
+        $lines = @([IO.File]::ReadAllLines((Join-Path $work ($id + '.txt')), [Text.Encoding]::UTF8) |
+            ForEach-Object { $_.Trim([char]0xFEFF).Trim() })
+        $path = ''; if ($lines.Count -ge 1) { $path = $lines[0] }
         if ($path.Length -lt 4) { continue }        # job file is still being written
+        if ($lines.Count -ge 3 -and $lines[1] -eq 'remux' -and
+            -not (Test-Path -LiteralPath (Join-Path $work ($id + '.rmx')))) {
+            # MPEG-TS under an .mp4 name: remux first (a separate process), the
+            # measurement of the result starts on a later pass
+            if (-not (Test-Path -LiteralPath $remuxps)) {
+                [IO.File]::WriteAllText((Join-Path $work ($id + '.err')), 'нет mvmix_remux.ps1 - установите MV Mix заново', $utf8)
+                [IO.File]::WriteAllText($donef, '997')
+                continue
+            }
+            $psi = New-Object System.Diagnostics.ProcessStartInfo
+            $psi.FileName = Join-Path $PSHome 'powershell.exe'
+            $psi.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $remuxps +
+                '" -Job "' + (Join-Path $work ($id + '.txt')) + '" -Info "' + (Join-Path $work ($id + '.rmxinfo')) + '"'
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardError = $true
+            $psi.RedirectStandardOutput = $true
+            $p = New-Object System.Diagnostics.Process
+            $p.StartInfo = $psi
+            try { [void]$p.Start() } catch {
+                [IO.File]::WriteAllText((Join-Path $work ($id + '.err')), 'не запущен сценарий переконтейнирования', $utf8)
+                [IO.File]::WriteAllText($donef, '997')
+                continue
+            }
+            [IO.File]::WriteAllText((Join-Path $work ($id + '.run')), '1')
+            try { $p.PriorityClass = 'BelowNormal' } catch {}
+            $running[$id] = @{
+                proc = $p
+                remux = $true
+                task = $p.StandardError.ReadToEndAsync()
+                sink = $p.StandardOutput.ReadToEndAsync()
+            }
+            continue
+        }
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $ffmpeg
         $psi.Arguments = '-hide_banner -nostats -nostdin -vn -sn -dn -map 0:a:0 ' +
@@ -183,6 +250,9 @@ while ($true) {
 }
 
 foreach ($id in @($running.Keys)) {
+    # a remux in progress is left to finish: it is safe by itself and removes
+    # its own temporary file
+    if ($running[$id].remux) { continue }
     try { $running[$id].proc.Kill() } catch {}
 }
 try { if ($form) { $form.Close() } } catch {}

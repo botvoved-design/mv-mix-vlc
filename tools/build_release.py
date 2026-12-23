@@ -11,7 +11,7 @@ P = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REL_NAME = "MV-Mix-1.0.2"
 REL = os.path.join(P, REL_NAME)
 FFMPEG = r"D:\ffmpeg-dl\ffmpeg-9.1-essentials_build\bin\ffmpeg.exe"
-FILES = ("mvmix.lua", "mvmix_ui.lua", "mvmix_launch.ps1", "mvmix_tag.ps1", "mvmix_setup.ps1",
+FILES = ("mvmix.lua", "mvmix_ui.lua", "mvmix_launch.ps1", "mvmix_tag.ps1", "mvmix_remux.ps1", "mvmix_setup.ps1",
          "install.ps1", "uninstall.ps1", "install.bat", "uninstall.bat",
          "README.md", "CHANGELOG.md", "LICENSE", "THIRD-PARTY-NOTICES.md",
          os.path.join("licenses", "GPL-2.0.txt"), os.path.join("licenses", "GPL-3.0.txt"))

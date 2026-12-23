@@ -153,10 +153,11 @@ function Invoke-Install([bool]$shortcut) {
     $wd = Join-Path $vlcDir 'mvmix_work'
     if (Test-Path -LiteralPath $wd) { Remove-Item -LiteralPath $wd -Recurse -Force }
     Copy-Item -LiteralPath (Join-Path $Here 'mvmix_tag.ps1') -Destination (Join-Path $tools 'mvmix_tag.ps1') -Force
+    Copy-Item -LiteralPath (Join-Path $Here 'mvmix_remux.ps1') -Destination (Join-Path $tools 'mvmix_remux.ps1') -Force
     $ff = Join-Path $Here 'ffmpeg.exe'
     if (Test-Path -LiteralPath $ff) {
         Copy-Chunked $ff (Join-Path $tools 'ffmpeg.exe') 32 78 'ffmpeg.exe'
-        Report ('Инструменты: ffmpeg.exe, mvmix_tag.ps1 -> ' + $tools)
+        Report ('Инструменты: ffmpeg.exe, mvmix_tag.ps1, mvmix_remux.ps1 -> ' + $tools)
     } else {
         Report ('ВНИМАНИЕ: ffmpeg.exe не найден рядом с установщиком — выравнивание громкости будет недоступно до копирования его в ' + $tools)
     }
@@ -179,7 +180,8 @@ function Invoke-Install([bool]$shortcut) {
         Report 'ВНИМАНИЕ: ярлык «MV Mix» не создан (галочка снята) — включить автоплейлист можно только с ним: запустите install.bat ещё раз.'
     }
     Set-Progress 96 'Проверяю...'
-    foreach ($f in (Join-Path $intf 'mvmix.lua'), (Join-Path $ext 'mvmix_ui.lua'), (Join-Path $tools 'mvmix_tag.ps1'), $launcher) {
+    foreach ($f in (Join-Path $intf 'mvmix.lua'), (Join-Path $ext 'mvmix_ui.lua'), (Join-Path $tools 'mvmix_tag.ps1'),
+                    (Join-Path $tools 'mvmix_remux.ps1'), $launcher) {
         if (-not (Test-Path -LiteralPath $f)) { $script:LastError = 'Файл не на месте: ' + $f; return 1 }
     }
     Set-Progress 100 'Установка завершена'

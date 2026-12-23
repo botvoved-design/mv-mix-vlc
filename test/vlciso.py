@@ -58,6 +58,7 @@ def make_profile(root, tag):
     open(os.path.join(intf, ENGINE_INTF + ".lua"), "wb").write(out.encode("utf-8"))
     # инструменты разметки
     shutil.copyfile(os.path.join(PROJECT, "mvmix_tag.ps1"), os.path.join(tools, "mvmix_tag.ps1"))
+    shutil.copyfile(os.path.join(PROJECT, "mvmix_remux.ps1"), os.path.join(tools, "mvmix_remux.ps1"))
     _hardlink_or_copy(FFM, os.path.join(tools, "ffmpeg.exe"))
     env = dict(os.environ)
     env["APPDATA"] = appdata

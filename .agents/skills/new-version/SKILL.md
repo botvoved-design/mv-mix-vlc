@@ -92,7 +92,7 @@ description: Создание и финализация новой версии 
 | `mvmix.lua` | строка «Версия X.Y.Z» в шапке; тексты сообщений «MV Mix X.Y.Z запущен», «MV Mix X.Y.Z поддерживает…» |
 | `mvmix_ui.lua` | строка «Версия X.Y.Z» в шапке; `local VERSION = "X.Y.Z"` |
 | `install.ps1`, `uninstall.ps1` | комментарий в первой строке; `$Version` |
-| `mvmix_tag.ps1` | комментарий в первой строке |
+| `mvmix_tag.ps1`, `mvmix_remux.ps1` | комментарий в первой строке |
 | `tools\build_release.py` | `REL_NAME = "MV-Mix-X.Y.Z"` |
 | `README.md` | заголовок, «Что нового», пути к папке комплекта |
 | `test\install_check.py` | путь к папке релиза |

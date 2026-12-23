@@ -21,6 +21,10 @@
      мультимедиа); поправку к каждому клипу применяет сам VLC по тегам.
      Во время воспроизведения ничего не пишется, громкость внутри клипа
      движок не меняет;
+   * клип, который на самом деле — транспортный поток MPEG-TS под именем
+     .mp4 (метки в него не записать), при подготовке плейлиста
+     переконтейнируется в настоящий MP4 без потерь; оригинал переносится
+     в папку <папка клипов>_TS_оригиналы;
    * опционально (folder_sync=yes) синхронизирует папку и ВО ВРЕМЯ
      воспроизведения;
    * встроенный Random/Loop VLC выключает — порядок только наш;
@@ -1214,6 +1218,10 @@ end
 -- теги записывает сам движок. Пока идёт разметка, сборка ждёт: рабочий
 -- процесс (mvmix_tag.ps1) показывает окно прогресса с кнопкой «Стоп».
 -- Громкость внутри клипа движок не трогает — поправку по тегам применяет VLC.
+-- Клип — транспортный поток MPEG-TS под именем .mp4 (метки в такой файл не
+-- записать) рабочий процесс сначала переконтейнирует в настоящий MP4
+-- без потерь (mvmix_remux.ps1: проверки потоков и декодирования, оригинал —
+-- в папку <папка клипов>_TS_оригиналы), затем меряет как обычно.
 local TAG_PARALLEL   = 4
 local TAG_TIMEOUT_US = 30 * 60 * 1000000   -- предельное время замера одного файла
 
@@ -1314,9 +1322,16 @@ M.diag_tail = diag_tail
 -- TAG_PARALLEL копий ffmpeg, показывает окно прогресса и пишет
 -- <stem>.run / <stem>.err / <stem>.done. Путь клипа не проходит через
 -- командную строку, поэтому любые символы в именах безопасны.
+-- Клип — транспортный поток MPEG-TS: второй строкой задания идёт «remux»,
+-- третьей — папка клипов; рабочий процесс сначала переконтейнирует его
+-- (mvmix_remux.ps1) и пишет <stem>.rmx с новым путём оригинала, затем меряет.
 local function measure_launch(r)
-    for _, ext in ipairs({ ".txt", ".err", ".done", ".run" }) do uremove(r.stem .. ext) end
-    if not uwrite_text(r.stem .. ".txt", "\239\187\191" .. r.rec.path .. "\r\n") then
+    for _, ext in ipairs({ ".txt", ".err", ".done", ".run", ".rmx", ".rmxinfo" }) do
+        uremove(r.stem .. ext)
+    end
+    local text = "\239\187\191" .. r.rec.path .. "\r\n"
+    if r.remux then text = text .. "remux\r\n" .. (cfg.folder:gsub("/", "\\")) .. "\r\n" end
+    if not uwrite_text(r.stem .. ".txt", text) then
         return false, "не удалось записать задание"
     end
     return true
@@ -1327,7 +1342,7 @@ local function launch_worker()
     return run_detached("mvmix_work\\tag.vbs", "\\vlc\\mvmix\\mvmix_tag.ps1", "mvmix_work")
 end
 
--- Очистка рабочих файлов замеров (m1.txt/.err/.run/.done) в work-каталоге
+-- Очистка рабочих файлов замеров (m1.txt/.err/.run/.done/.rmx…) в work-каталоге
 local function purge_work()
     local names = list_dir(work_dir())
     if not names then return end
@@ -1342,7 +1357,7 @@ local function tag_fill()
         local item = tagrun.list[tagrun.next]
         tagrun.next = tagrun.next + 1
         local r = { rec = item.rec, stem = work_dir() .. "\\m" .. tagrun.next,
-                    started = vlc.misc.mdate() }
+                    started = vlc.misc.mdate(), remux = item.remux }
         local ok, err = measure_launch(r)
         if ok then
             tagrun.running[#tagrun.running + 1] = r   -- done посчитается по готовности
@@ -1369,6 +1384,13 @@ local function tag_collect()
         local r = tagrun.running[i]
         local d = uread_text(r.stem .. ".done")
         if not r.taken and uexists(r.stem .. ".run") then r.taken = true end
+        if r.remux and not r.remuxed and uexists(r.stem .. ".rmx") then
+            -- рабочий процесс заменил MPEG-TS настоящим MP4 (клип ещё замеряется)
+            r.remuxed = true
+            local keep = trim(uread_text(r.stem .. ".rmx") or "")
+            log_info("переконтейнирован MPEG-TS → MP4: " .. r.rec.display
+                .. (keep ~= "" and (" — оригинал: " .. keep) or ""))
+        end
         if not d and not r.taken and vlc.misc.mdate() - r.started > 15 * 1000000 then
             -- рабочий процесс не взял задание за 15 с: не запустился или умер
             r.started = vlc.misc.mdate()
@@ -1382,13 +1404,19 @@ local function tag_collect()
         if d then
             table.remove(tagrun.running, i)
             tagrun.done = tagrun.done + 1
-            local ok, err
             local d0 = trim(d)
             local out = uread_text(r.stem .. ".err") or ""
-            if d0 == "0" then ok, err = tag_finish(r, out)
-            else ok, err = false, "ffmpeg: " .. d0 end
-            -- таймаут: вывод ffmpeg обрывается на заголовке, причины там нет
-            local tail = (d0 == "0" or d0 ~= "таймаут") and diag_tail(out) or ""
+            local ok, err, tail = false, "ffmpeg: " .. d0, ""
+            if d0 == "997" then
+                -- транспортный поток не вышло переконтейнировать: клип не изменён
+                local why = trim(out)
+                if why == "" then why = "причина не записана" end
+                err = "переконтейнирование MPEG-TS не удалось: " .. why
+            else
+                if d0 == "0" then ok, err = tag_finish(r, out) end
+                -- таймаут: вывод ffmpeg обрывается на заголовке, причины там нет
+                tail = (d0 == "0" or d0 ~= "таймаут") and diag_tail(out) or ""
+            end
             if ok then
                 tagrun.ok = tagrun.ok + 1
                 log_info(string.format("размечен: %s — %+.2f дБ", r.rec.display, r.rec.rg.gain_db))
@@ -1434,6 +1462,12 @@ tag_files = function(list, reason)
     end
     log_info(string.format("подготовка плейлиста (%s): измеряется громкость %d файл(ов) без метаданных",
         reason, #list))
+    local nremux = 0
+    for _, item in ipairs(list) do if item.remux then nremux = nremux + 1 end end
+    if nremux > 0 then
+        log_info(string.format("из них MPEG-TS под видом MP4 — переконтейнируются в MP4: %d файл(ов), оригиналы — в %s",
+            nremux, M.originals_dir_name()))
+    end
     while not tag_collect() do
         vlc.misc.mwait(vlc.misc.mdate() + 250000)
         if not tagrun.cancelled and foreign_item_present() then
@@ -1465,6 +1499,35 @@ local function taggable(path)
 end
 M.taggable = taggable
 
+-- Транспортный поток MPEG-TS под именем .mp4/.mov/.m4v (так сохраняют
+-- некоторые загрузчики): теги в него не записать, поэтому перед замером
+-- движок отдаёт его на переконтейнирование. Признак — первые три 188-байтовых
+-- пакета начинаются байтом синхронизации 0x47; в настоящем MP4/MOV первым
+-- байтом лежит старший байт размера коробки (0x47 означал бы коробку > 1 Гб).
+-- Сценарий переконтейнирования потом перепроверяет формат через ffmpeg.
+local function is_mpeg_ts(path)
+    local ok, head = pcall(function()
+        local st = uopen(path, "rb")
+        if not st then return "" end
+        local h = st:read(188 * 3) or ""
+        st:close()
+        return h
+    end)
+    if not ok or type(head) ~= "string" or #head ~= 188 * 3 then return false end
+    return head:byte(1) == 0x47 and head:byte(189) == 0x47 and head:byte(377) == 0x47
+end
+M.is_mpeg_ts = is_mpeg_ts
+
+-- Папка для оригиналов переконтейнированных клипов (та же формула, что
+-- в mvmix_remux.ps1): <родитель папки клипов>\<папка клипов>_TS_оригиналы
+local function originals_dir_name()
+    local root = cfg.folder:gsub("/", "\\"):gsub("[\\/]+$", "")
+    local parent, leaf = root:match("^(.*)[\\/]([^\\/]+)$")
+    if not leaf then return "<папка клипов>_TS_оригиналы" end
+    return parent .. "\\" .. leaf .. "_TS_оригиналы"
+end
+M.originals_dir_name = originals_dir_name
+
 -- Файлы с ПУСТЫМИ тегами (кандидаты на разметку) и счётчики
 untagged_files = function(files)
     local list, tagged_n, taggable_n = {}, 0, 0
@@ -1474,7 +1537,9 @@ untagged_files = function(files)
             if read_rg_tags(rec.path) then
                 tagged_n = tagged_n + 1
             elseif not state.tag_failed[rec.lpath] then
-                list[#list + 1] = { rec = rec }
+                local item = { rec = rec }
+                if is_mpeg_ts(rec.path) then item.remux = true end
+                list[#list + 1] = item
             end
         end
     end
